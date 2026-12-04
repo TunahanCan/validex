@@ -16,6 +16,7 @@ const (
 	maxAllowedHTTPTimeout   = 30 * time.Second
 	defaultResponseLimit    = int64(2 << 20)
 	maxAllowedResponseLimit = int64(16 << 20)
+	maxResponseHeaderBytes  = 256 << 10
 )
 
 func boundedTimeout(value time.Duration) (time.Duration, error) {
@@ -59,6 +60,7 @@ func cloneHTTPClient(source *http.Client, timeout time.Duration) *http.Client {
 	if client.Timeout == 0 || client.Timeout > timeout {
 		client.Timeout = timeout
 	}
+	client.Transport = boundedHTTPTransport(client.Transport)
 	previousRedirectCheck := client.CheckRedirect
 	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
 		if len(via) >= 5 {
@@ -76,6 +78,24 @@ func cloneHTTPClient(source *http.Client, timeout time.Duration) *http.Client {
 		return nil
 	}
 	return &client
+}
+
+func boundedHTTPTransport(source http.RoundTripper) http.RoundTripper {
+	var transport *http.Transport
+	switch typed := source.(type) {
+	case nil:
+		transport = http.DefaultTransport.(*http.Transport).Clone()
+	case *http.Transport:
+		transport = typed.Clone()
+	default:
+		// Custom transports (commonly deterministic test doubles) own their
+		// response policy and cannot be safely wrapped as an http.Transport.
+		return source
+	}
+	if transport.MaxResponseHeaderBytes <= 0 || transport.MaxResponseHeaderBytes > maxResponseHeaderBytes {
+		transport.MaxResponseHeaderBytes = maxResponseHeaderBytes
+	}
+	return transport
 }
 
 func contextWithTimeout(parent context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {

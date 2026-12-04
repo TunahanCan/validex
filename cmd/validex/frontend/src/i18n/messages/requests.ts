@@ -43,6 +43,9 @@ export const requestMessages = defineMessages(
     "requests.tabs.rename": "Rename",
     "requests.tabs.duplicate": "Duplicate",
     "requests.tabs.duplicateName": "{name} copy",
+    "requests.tabs.copySuffix": "copy",
+    "requests.tabs.duplicateShortcut":
+      "Duplicate request (Command or Control + D)",
     "requests.tabs.pin": "Pin tab",
     "requests.tabs.unpin": "Unpin tab",
     "requests.tabs.closeOtherClean": "Close other clean tabs",
@@ -78,8 +81,19 @@ export const requestMessages = defineMessages(
     "requests.workbench.canceling": "Canceling…",
     "requests.workbench.send": "Send",
     "requests.workbench.sendShortcut": "Send request (Ctrl+Enter)",
+    "requests.workbench.tlsVerification":
+      "Verify SSL/TLS certificates",
+    "requests.workbench.tlsVerificationEnabled":
+      "On · Server identity is verified.",
+    "requests.workbench.tlsVerificationDisabled":
+      "Off · Server identity will not be verified. Use only for trusted test systems.",
     "requests.workbench.urlHelp":
       "Enter an HTTP or HTTPS address. You can use variables such as {{baseUrl}}.",
+    "requests.workbench.urlVariables": "URL template variables",
+    "requests.workbench.variableValue": "{key}: {value}",
+    "requests.workbench.variableSecretHidden":
+      "{key}: secret value hidden",
+    "requests.workbench.createVariable": "Create the {key} variable",
     "requests.workbench.completeVariables":
       "Provide values for the missing variables",
     "requests.workbench.enterValidURL": "Enter a valid HTTP or HTTPS URL",
@@ -153,8 +167,6 @@ export const requestMessages = defineMessages(
       "the URL path uses Validex’s normal URL handling",
     "requests.curlImport.warning.redirect":
       "redirects remain visible instead of being followed",
-    "requests.curlImport.warning.tls":
-      "TLS certificate verification remains enabled",
     "requests.workbench.save": "Save",
     "requests.workbench.saving": "Saving…",
     "requests.workbench.saved": "Saved",
@@ -365,6 +377,7 @@ export const requestMessages = defineMessages(
     "requests.editor.variables.overrideRemoved":
       "{key} override removed; the environment default is active.",
     "requests.editor.variables.scope": "{name} environment",
+    "requests.editor.variables.scope.none": "Workspace",
     "requests.editor.variables.secretHint":
       "Secret values stay hidden on screen. Reference them as {{variable}}.",
     "requests.editor.variables.resolve":
@@ -401,11 +414,11 @@ export const requestMessages = defineMessages(
     "requests.editor.headers.descriptionAt": "Header {index} description",
     "requests.editor.headers.delete": "Delete header",
     "requests.editor.headers.empty":
-      "No headers added. Validex does not add headers to the request automatically.",
+      "No custom headers. Validex adds Content-Type automatically for valid JSON bodies.",
     "requests.editor.headers.descriptionPlaceholder": "Optional note",
 
     "requests.editor.body.title": "JSON / raw body",
-    "requests.editor.body.format": "Format",
+    "requests.editor.body.format": "Prettify",
     "requests.editor.body.minify": "Minify",
     "requests.editor.body.invalidJSON":
       "The JSON syntax is invalid. Fix the incorrect line.",
@@ -417,6 +430,23 @@ export const requestMessages = defineMessages(
     "requests.editor.body.formatted": "JSON body formatted.",
     "requests.editor.body.minified": "JSON body minified.",
     "requests.editor.body.loading": "Preparing editor…",
+    "requests.editor.body.kindJSON": "JSON",
+    "requests.editor.body.kindRaw": "Raw",
+    "requests.editor.body.validJSON": "Valid JSON",
+    "requests.editor.body.invalidJSONShort": "Invalid JSON",
+    "requests.editor.body.empty": "Empty body",
+    "requests.editor.body.raw": "Raw body",
+    "requests.editor.body.previewPaused":
+      "Large body · live validation paused",
+    "requests.editor.body.contentTypeAutomatic":
+      "Content-Type: application/json · automatic",
+    "requests.editor.body.contentTypeExplicit": "Content-Type: {value}",
+    "requests.editor.body.contentTypeDisabled": "Content-Type disabled",
+    "requests.editor.body.contentTypeNone": "No automatic Content-Type",
+    "requests.editor.body.generatedHeaderDescription":
+      "Added automatically for a valid JSON body",
+    "requests.editor.body.lineCount": "Lines: {count}",
+    "requests.editor.body.byteCount": "Bytes: {count}",
 
     "requests.response.section.body": "Body",
     "requests.response.section.headers": "Headers",
@@ -586,6 +616,9 @@ export const requestMessages = defineMessages(
     "requests.tabs.rename": "Yeniden adlandır",
     "requests.tabs.duplicate": "Çoğalt",
     "requests.tabs.duplicateName": "{name} kopyası",
+    "requests.tabs.copySuffix": "kopyası",
+    "requests.tabs.duplicateShortcut":
+      "İsteği çoğalt (Command veya Control + D)",
     "requests.tabs.pin": "Sekmeyi sabitle",
     "requests.tabs.unpin": "Sekme sabitlemesini kaldır",
     "requests.tabs.closeOtherClean": "Diğer temiz sekmeleri kapat",
@@ -621,8 +654,19 @@ export const requestMessages = defineMessages(
     "requests.workbench.canceling": "İptal ediliyor…",
     "requests.workbench.send": "Gönder",
     "requests.workbench.sendShortcut": "İsteği gönder (Ctrl+Enter)",
+    "requests.workbench.tlsVerification":
+      "SSL/TLS sertifikalarını doğrula",
+    "requests.workbench.tlsVerificationEnabled":
+      "Açık · Sunucu kimliği doğrulanır.",
+    "requests.workbench.tlsVerificationDisabled":
+      "Kapalı · Sunucu kimliği doğrulanmayacak. Yalnızca güvendiğiniz test sistemlerinde kullanın.",
     "requests.workbench.urlHelp":
       "HTTP veya HTTPS adresi girin. {{baseUrl}} gibi değişkenler kullanabilirsiniz.",
+    "requests.workbench.urlVariables": "URL şablon değişkenleri",
+    "requests.workbench.variableValue": "{key}: {value}",
+    "requests.workbench.variableSecretHidden":
+      "{key}: gizli değer saklandı",
+    "requests.workbench.createVariable": "{key} değişkenini oluştur",
     "requests.workbench.completeVariables":
       "Eksik değişken değerlerini tamamlayın",
     "requests.workbench.enterValidURL":
@@ -697,8 +741,6 @@ export const requestMessages = defineMessages(
       "URL path’i Validex’in normal URL işleme davranışını kullanır",
     "requests.curlImport.warning.redirect":
       "redirect’ler takip edilmek yerine görünür bırakılır",
-    "requests.curlImport.warning.tls":
-      "TLS sertifika doğrulaması açık kalır",
     "requests.workbench.save": "Kaydet",
     "requests.workbench.saving": "Kaydediliyor…",
     "requests.workbench.saved": "Kaydedildi",
@@ -912,6 +954,7 @@ export const requestMessages = defineMessages(
     "requests.editor.variables.overrideRemoved":
       "{key} override’ı kaldırıldı; ortam varsayılanı etkin.",
     "requests.editor.variables.scope": "{name} ortamı",
+    "requests.editor.variables.scope.none": "Çalışma alanı",
     "requests.editor.variables.secretHint":
       "Gizli değerler ekranda saklanır. Bunlara {{variable}} biçiminde referans verin.",
     "requests.editor.variables.resolve":
@@ -948,7 +991,7 @@ export const requestMessages = defineMessages(
     "requests.editor.headers.descriptionAt": "{index}. header açıklaması",
     "requests.editor.headers.delete": "Header’ı sil",
     "requests.editor.headers.empty":
-      "Header eklenmedi. Validex isteğe otomatik header eklemez.",
+      "Özel header yok. Validex geçerli JSON body’leri için Content-Type’ı otomatik ekler.",
     "requests.editor.headers.descriptionPlaceholder": "İsteğe bağlı not",
 
     "requests.editor.body.title": "JSON / raw body",
@@ -964,6 +1007,23 @@ export const requestMessages = defineMessages(
     "requests.editor.body.formatted": "JSON body biçimlendirildi.",
     "requests.editor.body.minified": "JSON body küçültüldü.",
     "requests.editor.body.loading": "Editör hazırlanıyor…",
+    "requests.editor.body.kindJSON": "JSON",
+    "requests.editor.body.kindRaw": "Ham",
+    "requests.editor.body.validJSON": "Geçerli JSON",
+    "requests.editor.body.invalidJSONShort": "Geçersiz JSON",
+    "requests.editor.body.empty": "Body boş",
+    "requests.editor.body.raw": "Ham body",
+    "requests.editor.body.previewPaused":
+      "Büyük body · canlı doğrulama duraklatıldı",
+    "requests.editor.body.contentTypeAutomatic":
+      "Content-Type: application/json · otomatik",
+    "requests.editor.body.contentTypeExplicit": "Content-Type: {value}",
+    "requests.editor.body.contentTypeDisabled": "Content-Type devre dışı",
+    "requests.editor.body.contentTypeNone": "Otomatik Content-Type yok",
+    "requests.editor.body.generatedHeaderDescription":
+      "Geçerli JSON body için otomatik eklendi",
+    "requests.editor.body.lineCount": "Satır: {count}",
+    "requests.editor.body.byteCount": "Bayt: {count}",
 
     "requests.response.section.body": "Body",
     "requests.response.section.headers": "Header’lar",

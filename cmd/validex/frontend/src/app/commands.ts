@@ -15,6 +15,7 @@ export type RequestDraftOverrides = Partial<
     | "headers"
     | "collectionId"
     | "literalValues"
+    | "insecureSkipVerify"
     | "requestSection"
     | "openApi"
   >

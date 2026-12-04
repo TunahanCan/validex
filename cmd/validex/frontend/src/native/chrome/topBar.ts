@@ -17,17 +17,24 @@ import {
   subscribeLocale,
   t,
 } from "../../i18n/locale.js";
-import type { BootstrapData, ThemePreference } from "../../lib/types.js";
+import type {
+  BootstrapData,
+  DensityPreference,
+  ThemePreference,
+} from "../../lib/types.js";
 import {
   localizedBootstrapEnvironmentName,
   localizedBootstrapWorkspaceName,
 } from "../../lib/bootstrap.js";
+import { allWorkspaceEnvironments } from "../../lib/environments.js";
+import { formatShortcut } from "../../lib/platform.js";
 import {
   hasLocalizedUserError,
   localizeUserError,
 } from "../../lib/userErrors.js";
 import { workspaceStore } from "../../stores/workspace.js";
 import { workspaceDefinition } from "../workspaces.js";
+import { openKeyboardShortcutsDialog } from "./shortcutsDialog.js";
 import type { WorkspaceLayoutCommands } from "./workspaceLayoutCommands.js";
 
 export function mountTopBar(
@@ -85,17 +92,31 @@ export function mountTopBar(
               title="${t(workspaceDefinition(state.activeView).labelKey)}"
               aria-hidden="true"
             >${t(workspaceDefinition(state.activeView).labelKey)}</span>
-            <label class="environment-select">
-              <span>${t("chrome.environment")}</span>
-              <select
-                data-environment
-                data-focus="environment"
-                aria-label="${t("chrome.environment")}"
-                title="${t("chrome.environment")}"
-                ${bootstrap.environments.length === 0 ? "disabled" : ""}
-              >
-                ${bootstrap.environments.length > 0
-                  ? bootstrap.environments.map(
+            <div class="environment-select-group">
+              <label class="environment-select">
+                <span>${t("chrome.environment")}</span>
+                <select
+                  data-environment
+                  data-focus="environment"
+                  aria-label="${t("chrome.environment")}"
+                  title="${t("chrome.environment")}"
+                  ${allWorkspaceEnvironments(bootstrap, state).length === 0
+                    ? "disabled"
+                    : ""}
+                >
+                  ${(() => {
+                    const environments = allWorkspaceEnvironments(
+                      bootstrap,
+                      state,
+                    );
+                    if (environments.length === 0) {
+                      return html`
+                        <option value="none" selected>
+                          ${t("chrome.noEnvironment")}
+                        </option>
+                      `;
+                    }
+                    return environments.map(
                       (environment) => html`
                         <option
                           value="${environment.id}"
@@ -103,17 +124,26 @@ export function mountTopBar(
                             ? "selected"
                             : ""}
                         >
-                          ${localizedBootstrapEnvironmentName(environment)}
+                          ${environment.isCustom
+                            ? environment.name
+                            : localizedBootstrapEnvironmentName(environment)}
                         </option>
                       `,
-                    )
-                  : html`
-                      <option value="none" selected>
-                        ${t("chrome.noEnvironment")}
-                      </option>
-                    `}
-              </select>
-            </label>
+                    );
+                  })()}
+                </select>
+              </label>
+              <button
+                type="button"
+                class="icon-button environment-manage-button"
+                data-action="manage-environments"
+                data-focus="manage-environments"
+                aria-label="${t("sidebar.env.manageShortcut")}"
+                title="${t("sidebar.env.manageShortcut")}"
+              >
+                ${icon("globe", 14)}
+              </button>
+            </div>
             <button
               type="button"
               class="global-search"
@@ -125,7 +155,7 @@ export function mountTopBar(
             >
               ${icon("search", 14)}
               <span>${t("chrome.searchCommands")}</span>
-              <kbd>⌘/Ctrl K</kbd>
+              <kbd>${formatShortcut("Mod+K")}</kbd>
             </button>
             <div class="topbar-actions">
               <button
@@ -133,7 +163,7 @@ export function mountTopBar(
                 class="button primary topbar-desktop-action"
                 data-action="new-request"
                 data-focus="new-request"
-                aria-keyshortcuts="Meta+N Control+N"
+                aria-keyshortcuts="Meta+T Control+T Meta+N Control+N"
                 title="${t("chrome.newRequestShortcut")}"
               >
                 ${icon("plus", 14)} ${t("chrome.newRequest")}
@@ -306,6 +336,10 @@ export function mountTopBar(
       workspaceStore.getState().setTheme(theme);
       restoreSettingsFocus();
     };
+    const setDensity = (density: DensityPreference) => {
+      workspaceStore.getState().setDensity(density);
+      restoreSettingsFocus();
+    };
     activeSettingsMenu?.dispose();
     activeSettingsMenu = openMenu({
       anchor: target,
@@ -401,6 +435,23 @@ export function mountTopBar(
         },
         { kind: "separator" },
         {
+          label: t("chrome.densityCompact"),
+          icon: "panel-left",
+          role: "menuitemradio",
+          checked: state.density !== "comfortable",
+          disabled: state.density !== "comfortable",
+          action: () => setDensity("compact"),
+        },
+        {
+          label: t("chrome.densityComfortable"),
+          icon: "panel-right",
+          role: "menuitemradio",
+          checked: state.density === "comfortable",
+          disabled: state.density === "comfortable",
+          action: () => setDensity("comfortable"),
+        },
+        { kind: "separator" },
+        {
           label: "Türkçe",
           icon: "language",
           role: "menuitemradio",
@@ -421,6 +472,13 @@ export function mountTopBar(
             setLocale("en");
             restoreSettingsFocus();
           },
+        },
+        { kind: "separator" },
+        {
+          label: t("chrome.keyboardShortcuts"),
+          icon: "terminal",
+          shortcut: formatShortcut("Mod+/"),
+          action: () => openKeyboardShortcutsDialog(target),
         },
       ],
     });
@@ -452,6 +510,11 @@ export function mountTopBar(
       root
         .querySelector<HTMLElement>('[data-focus="import"]')
         ?.focus({ preventScroll: true });
+    } else if (action === "manage-environments") {
+      const store = workspaceStore.getState();
+      if (store.activeView !== "requests") store.setActiveView("requests");
+      if (!store.leftVisible) store.toggleLeft();
+      store.setSidebarSection("environments");
     } else if (action === "settings" && target) {
       openSettingsMenu(target, false);
     } else if (action === "mobile-more" && target) {
@@ -468,6 +531,7 @@ export function mountTopBar(
     workspaceStore.subscribe((state, previous) => {
       if (
         state.activeEnvironmentID !== previous.activeEnvironmentID ||
+        state.customEnvironments !== previous.customEnvironments ||
         state.activeView !== previous.activeView
       ) {
         render();

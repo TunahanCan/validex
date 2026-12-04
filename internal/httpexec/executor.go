@@ -2,6 +2,7 @@ package httpexec
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
 	"net/http"
 	"strings"
@@ -11,9 +12,11 @@ import (
 // Executor owns any transport clones it creates and is safe for sequential or
 // concurrent Execute calls. CloseIdleConnections may be called repeatedly.
 type Executor struct {
-	client      *http.Client
-	http1Client *http.Client
-	closeIdle   []func()
+	client              *http.Client
+	http1Client         *http.Client
+	insecureClient      *http.Client
+	insecureHTTP1Client *http.Client
+	closeIdle           []func()
 }
 
 // NewExecutor creates the shared transport adapter. When config.Client is nil,
@@ -32,12 +35,18 @@ func NewExecutor(config ExecutorConfig) *Executor {
 		transport.DisableCompression = true
 		transport.MaxResponseHeaderBytes = headerLimit
 		http1Transport := forceHTTP1Transport(transport)
+		insecureTransport := cloneInsecureTransport(transport)
+		insecureHTTP1Transport := forceHTTP1Transport(insecureTransport)
 		return &Executor{
-			client:      &http.Client{Transport: transport},
-			http1Client: &http.Client{Transport: http1Transport},
+			client:              &http.Client{Transport: transport},
+			http1Client:         &http.Client{Transport: http1Transport},
+			insecureClient:      &http.Client{Transport: insecureTransport},
+			insecureHTTP1Client: &http.Client{Transport: insecureHTTP1Transport},
 			closeIdle: []func(){
 				transport.CloseIdleConnections,
 				http1Transport.CloseIdleConnections,
+				insecureTransport.CloseIdleConnections,
+				insecureHTTP1Transport.CloseIdleConnections,
 			},
 		}
 	}
@@ -55,11 +64,21 @@ func NewExecutor(config ExecutorConfig) *Executor {
 		http1Transport := forceHTTP1Transport(normalTransport)
 		http1Client := normalClient
 		http1Client.Transport = http1Transport
+		insecureTransport := cloneInsecureTransport(normalTransport)
+		insecureClient := normalClient
+		insecureClient.Transport = insecureTransport
+		insecureHTTP1Transport := forceHTTP1Transport(insecureTransport)
+		insecureHTTP1Client := normalClient
+		insecureHTTP1Client.Transport = insecureHTTP1Transport
 		executor.client = &normalClient
 		executor.http1Client = &http1Client
+		executor.insecureClient = &insecureClient
+		executor.insecureHTTP1Client = &insecureHTTP1Client
 		executor.closeIdle = []func(){
 			normalTransport.CloseIdleConnections,
 			http1Transport.CloseIdleConnections,
+			insecureTransport.CloseIdleConnections,
+			insecureHTTP1Transport.CloseIdleConnections,
 		}
 	}
 	return executor
@@ -93,7 +112,14 @@ func (executor *Executor) Execute(
 		return result, fmt.Errorf("build HTTP request: %w", err)
 	}
 
-	client := executor.clientFor(forceHTTP1, options.RedirectPolicy)
+	client, err := executor.clientFor(
+		forceHTTP1,
+		options.InsecureSkipVerify,
+		options.RedirectPolicy,
+	)
+	if err != nil {
+		return result, fmt.Errorf("prepare HTTP client: %w", err)
+	}
 	response, err := client.Do(request)
 	if err != nil {
 		if response != nil && response.Body != nil {
@@ -196,14 +222,25 @@ func (executor *Executor) Execute(
 
 func (executor *Executor) clientFor(
 	forceHTTP1 bool,
+	insecureSkipVerify bool,
 	redirectPolicy RedirectPolicy,
-) *http.Client {
+) (*http.Client, error) {
 	base := http.DefaultClient
-	if executor != nil && executor.client != nil {
-		base = executor.client
-	}
-	if forceHTTP1 && executor != nil && executor.http1Client != nil {
-		base = executor.http1Client
+	if insecureSkipVerify {
+		if executor == nil || executor.insecureClient == nil {
+			return nil, ErrInsecureTLSUnsupported
+		}
+		base = executor.insecureClient
+		if forceHTTP1 && executor.insecureHTTP1Client != nil {
+			base = executor.insecureHTTP1Client
+		}
+	} else {
+		if executor != nil && executor.client != nil {
+			base = executor.client
+		}
+		if forceHTTP1 && executor != nil && executor.http1Client != nil {
+			base = executor.http1Client
+		}
 	}
 	client := *base
 	if redirectPolicy == StopAtFirstResponse {
@@ -211,7 +248,7 @@ func (executor *Executor) clientFor(
 			return http.ErrUseLastResponse
 		}
 	}
-	return &client
+	return &client, nil
 }
 
 func cloneDefaultTransport() *http.Transport {
@@ -219,6 +256,21 @@ func cloneDefaultTransport() *http.Transport {
 		return transport.Clone()
 	}
 	return &http.Transport{Proxy: http.ProxyFromEnvironment}
+}
+
+func cloneInsecureTransport(transport *http.Transport) *http.Transport {
+	cloned := transport.Clone()
+	tlsConfig := cloned.TLSClientConfig
+	if tlsConfig == nil {
+		tlsConfig = &tls.Config{}
+	} else {
+		tlsConfig = tlsConfig.Clone()
+	}
+	// This transport is selected only for an explicit per-request opt-in and
+	// never shares its connection pool with certificate-verified requests.
+	tlsConfig.InsecureSkipVerify = true //nolint:gosec
+	cloned.TLSClientConfig = tlsConfig
+	return cloned
 }
 
 func effectiveTransport(client *http.Client) http.RoundTripper {

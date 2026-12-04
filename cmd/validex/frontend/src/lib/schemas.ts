@@ -1,10 +1,10 @@
 import { isValidHTTPMethod } from "./http.js";
 import { isMaskedSecretValue } from "./secrets.js";
+import {
+  replaceTemplateVariables,
+  templateVariableReferences,
+} from "./templateVariables.js";
 import type { HTTPMethod, RequestTab } from "./types.js";
-
-const variableExpression = /\{\{\s*[A-Za-z_][A-Za-z0-9_.-]*\s*}}/g;
-const variableAtStartExpression =
-  /^\{\{\s*[A-Za-z_][A-Za-z0-9_.-]*\s*}}/;
 
 export const REQUEST_URL_VALIDATION_CODE = {
   REQUIRED: "url_required",
@@ -38,9 +38,9 @@ const requestURLValidationMessages: Readonly<
 };
 
 function requestURLValidationCandidate(value: string): string {
-  return value
-    .replace(variableAtStartExpression, "https://validex.invalid")
-    .replace(variableExpression, "validex");
+  return replaceTemplateVariables(value, (reference) =>
+    reference.start === 0 ? "https://validex.invalid" : "validex",
+  );
 }
 
 export function requestURLValidationCode(
@@ -171,8 +171,7 @@ export function missingVariables(
   variables: Record<string, string>,
 ): string[] {
   const missing = new Set<string>();
-  for (const match of value.matchAll(/\{\{\s*([A-Za-z_][A-Za-z0-9_.-]*)\s*}}/g)) {
-    const key = match[1];
+  for (const { key } of templateVariableReferences(value)) {
     const candidate = variables[key];
     if (!candidate || isMaskedSecretValue(candidate)) missing.add(key);
   }
@@ -183,8 +182,8 @@ export function resolveVariableReferences(
   value: string,
   variables: Record<string, string>,
 ): string {
-  return value.replace(
-    /\{\{\s*([A-Za-z_][A-Za-z0-9_.-]*)\s*}}/g,
-    (reference, key: string) => variables[key] ?? reference,
+  return replaceTemplateVariables(
+    value,
+    (reference) => variables[reference.key] ?? reference.raw,
   );
 }

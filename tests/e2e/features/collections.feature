@@ -44,6 +44,14 @@ Feature: Organize requests in collections
     Then both collection request counts are updated
     And reopening the moved request still restores its data
 
+  @duplicate
+  Scenario: Duplicate a saved request and its collection
+    Given the collections "Orders" and "Customers" contain saved requests
+    When I duplicate the saved request "Update order"
+    Then an independent "Update order copy" request is persisted beside it
+    When I duplicate the "Orders" collection
+    Then an independent "Orders copy" collection preserves all child requests
+
   @transfer @postman
   Scenario: Continue from an imported Postman collection and export it again
     Given the collection file picker returns a Postman v2.1 collection

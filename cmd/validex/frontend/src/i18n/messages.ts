@@ -1,5 +1,6 @@
 import { automationToolsMessages } from "./messages/automationTools.js";
 import { backendMessages } from "./messages/backend.js";
+import { backendLabMessages } from "./messages/backendLab.js";
 import { backendErrorMessages } from "./messages/backendErrors.js";
 import { backendAutomationErrorMessages } from "./messages/backendErrorsAutomation.js";
 import { backendToolsErrorMessages } from "./messages/backendErrorsTools.js";
@@ -9,6 +10,9 @@ import { diagnosticsProtocolsMessages } from "./messages/diagnosticsProtocols.js
 import { requestMessages } from "./messages/requests.js";
 import { performanceInsightsMessages } from "./messages/performanceInsights.js";
 import { performanceControlsMessages } from "./messages/performanceControls.js";
+import { performanceLoadMessages } from "./messages/performanceLoad.js";
+import { performanceWorkbenchMessages } from "./messages/performanceWorkbench.js";
+import { sidebarWorkspaceMessages } from "./messages/sidebarWorkspace.js";
 
 export const supportedLocales = ["tr", "en"] as const;
 
@@ -25,9 +29,13 @@ const englishMessages = {
   ...backendRequestErrorMessages.en,
   ...requestMessages.en,
   ...performanceControlsMessages.en,
+  ...performanceLoadMessages.en,
+  ...performanceWorkbenchMessages.en,
   ...automationToolsMessages.en,
   ...diagnosticsProtocolsMessages.en,
+  ...backendLabMessages.en,
   ...performanceInsightsMessages.en,
+  ...sidebarWorkspaceMessages.en,
 } as const;
 
 export type TranslationKey = keyof typeof englishMessages;
@@ -41,9 +49,13 @@ const turkishMessages = {
   ...backendRequestErrorMessages.tr,
   ...requestMessages.tr,
   ...performanceControlsMessages.tr,
+  ...performanceLoadMessages.tr,
+  ...performanceWorkbenchMessages.tr,
   ...automationToolsMessages.tr,
   ...diagnosticsProtocolsMessages.tr,
+  ...backendLabMessages.tr,
   ...performanceInsightsMessages.tr,
+  ...sidebarWorkspaceMessages.tr,
 } satisfies Record<TranslationKey, string>;
 
 export const messages: Readonly<

@@ -1,5 +1,7 @@
 package canbridge
 
+import "validex/internal/webhookcatcher"
+
 // MockRoute is the desktop bridge representation of one deterministic mock
 // response.
 type MockRoute struct {
@@ -78,197 +80,39 @@ type SSEResult struct {
 	Error      *UserError          `json:"error,omitempty"`
 }
 
-type ActuatorMetricSample struct {
-	Name          string              `json:"name"`
-	Description   string              `json:"description,omitempty"`
-	BaseUnit      string              `json:"baseUnit,omitempty"`
-	Measurements  map[string]float64  `json:"measurements"`
-	AvailableTags []ActuatorMetricTag `json:"availableTags,omitempty"`
+type JWTVerificationInput struct {
+	OperationID      string `json:"operationId"`
+	Token            string `json:"token"`
+	PEM              string `json:"pem,omitempty"`
+	JWKSURL          string `json:"jwksUrl,omitempty"`
+	ExpectedIssuer   string `json:"expectedIssuer,omitempty"`
+	ExpectedAudience string `json:"expectedAudience,omitempty"`
+	AllowRemoteJWKS  bool   `json:"allowRemoteJwks"`
+	TimeoutMS        int    `json:"timeoutMs"`
 }
 
-type ActuatorMetricTag struct {
-	Tag    string   `json:"tag"`
-	Values []string `json:"values"`
+type JWTVerificationResult struct {
+	Status            string     `json:"status"`
+	SignatureVerified bool       `json:"signatureVerified"`
+	ClaimsMatched     bool       `json:"claimsMatched"`
+	Algorithm         string     `json:"algorithm,omitempty"`
+	KeyID             string     `json:"keyId,omitempty"`
+	KeySource         string     `json:"keySource,omitempty"`
+	Findings          []string   `json:"findings"`
+	Error             *UserError `json:"error,omitempty"`
 }
 
-type ActuatorMetricSnapshot struct {
-	CapturedAt string                          `json:"capturedAt"`
-	Metrics    map[string]ActuatorMetricSample `json:"metrics"`
-	Failures   map[string]string               `json:"failures,omitempty"`
+type WebhookStartInput struct {
+	Port int `json:"port"`
 }
 
-type ActuatorMetricDelta struct {
-	Metric        string   `json:"metric"`
-	Statistic     string   `json:"statistic"`
-	Before        *float64 `json:"before,omitempty"`
-	After         *float64 `json:"after,omitempty"`
-	Delta         *float64 `json:"delta,omitempty"`
-	PercentChange *float64 `json:"percentChange,omitempty"`
+type WebhookSampleInput struct {
+	Provider string `json:"provider"` // "stripe" | "github"
+	Secret   string `json:"secret,omitempty"`
 }
 
-type ActuatorHealth struct {
-	Status     string         `json:"status"`
-	Components map[string]any `json:"components,omitempty"`
-	Groups     []string       `json:"groups,omitempty"`
-	Data       map[string]any `json:"data"`
-}
-
-type ActuatorMappings struct {
-	Contexts map[string]any `json:"contexts,omitempty"`
-	Data     map[string]any `json:"data"`
-}
-
-type ActuatorInspectInput struct {
-	BaseURL         string                  `json:"baseUrl"`
-	Headers         map[string]string       `json:"headers"`
-	TimeoutMS       int                     `json:"timeoutMs"`
-	MetricNames     []string                `json:"metricNames"`
-	IncludeMappings bool                    `json:"includeMappings"`
-	Before          *ActuatorMetricSnapshot `json:"before,omitempty"`
-}
-
-type ActuatorInspectResult struct {
-	Health   *ActuatorHealth        `json:"health,omitempty"`
-	Mappings *ActuatorMappings      `json:"mappings,omitempty"`
-	Metrics  ActuatorMetricSnapshot `json:"metrics"`
-	Deltas   []ActuatorMetricDelta  `json:"deltas"`
-	Error    *UserError             `json:"error,omitempty"`
-}
-
-type EnvironmentTarget struct {
-	Name    string `json:"name"`
-	BaseURL string `json:"baseUrl"`
-}
-
-type EnvironmentCompareInput struct {
-	Method          string              `json:"method"`
-	Path            string              `json:"path"`
-	Headers         map[string][]string `json:"headers"`
-	Body            string              `json:"body"`
-	Targets         []EnvironmentTarget `json:"targets"`
-	IgnoreJSONPaths []string            `json:"ignoreJsonPaths"`
-	IgnoreHeaders   []string            `json:"ignoreHeaders"`
-	AllowUnsafe     bool                `json:"allowUnsafe"`
-	TimeoutMS       int                 `json:"timeoutMs"`
-}
-
-type EnvironmentResponse struct {
-	Name        string              `json:"name"`
-	URL         string              `json:"url"`
-	StatusCode  int                 `json:"statusCode"`
-	DurationMS  int64               `json:"durationMs"`
-	Headers     map[string][]string `json:"headers,omitempty"`
-	Body        string              `json:"body,omitempty"`
-	ContentType string              `json:"contentType,omitempty"`
-	Truncated   bool                `json:"truncated"`
-	Error       string              `json:"error,omitempty"`
-}
-
-type EnvironmentJSONDifference struct {
-	Path      string `json:"path"`
-	Kind      string `json:"kind"`
-	Baseline  any    `json:"baseline,omitempty"`
-	Candidate any    `json:"candidate,omitempty"`
-}
-
-type EnvironmentDiff struct {
-	Baseline                   string                      `json:"baseline"`
-	Candidate                  string                      `json:"candidate"`
-	StatusMatch                bool                        `json:"statusMatch"`
-	BaselineStatus             int                         `json:"baselineStatus"`
-	CandidateStatus            int                         `json:"candidateStatus"`
-	HeaderDifferences          []string                    `json:"headerDifferences,omitempty"`
-	HeaderDifferencesTruncated bool                        `json:"headerDifferencesTruncated"`
-	BodyEqual                  bool                        `json:"bodyEqual"`
-	BodyMode                   string                      `json:"bodyMode"`
-	JSONDifferences            []EnvironmentJSONDifference `json:"jsonDifferences,omitempty"`
-	JSONDifferencesTruncated   bool                        `json:"jsonDifferencesTruncated"`
-	Error                      string                      `json:"error,omitempty"`
-}
-
-type EnvironmentCompareResult struct {
-	Method      string                `json:"method"`
-	Path        string                `json:"path"`
-	Responses   []EnvironmentResponse `json:"responses"`
-	Comparisons []EnvironmentDiff     `json:"comparisons"`
-	Error       *UserError            `json:"error,omitempty"`
-}
-
-type ThreadDumpInput struct {
-	Text string `json:"text"`
-}
-
-type ThreadIssue struct {
-	Name  string   `json:"name"`
-	State string   `json:"state"`
-	Clues []string `json:"clues,omitempty"`
-}
-
-type RepeatedStack struct {
-	Count   int      `json:"count"`
-	Frames  []string `json:"frames"`
-	Threads []string `json:"threads"`
-}
-
-type ThreadDumpResult struct {
-	ThreadCount      int             `json:"threadCount"`
-	StateCounts      map[string]int  `json:"stateCounts"`
-	BlockedThreads   []ThreadIssue   `json:"blockedThreads,omitempty"`
-	DeadlockDetected bool            `json:"deadlockDetected"`
-	DeadlockClues    []string        `json:"deadlockClues,omitempty"`
-	RepeatedStacks   []RepeatedStack `json:"repeatedStacks,omitempty"`
-	Truncated        bool            `json:"truncated"`
-	Error            *UserError      `json:"error,omitempty"`
-}
-
-type LogSearchInput struct {
-	Text          string `json:"text"`
-	Query         string `json:"query"`
-	CaseSensitive bool   `json:"caseSensitive"`
-}
-
-type LogMatch struct {
-	LineNumber int    `json:"lineNumber"`
-	Line       string `json:"line"`
-}
-
-type LogSearchResult struct {
-	Query        string     `json:"query"`
-	Matches      []LogMatch `json:"matches"`
-	ScannedLines int        `json:"scannedLines"`
-	Truncated    bool       `json:"truncated"`
-	Error        *UserError `json:"error,omitempty"`
-}
-
-type KnownEndpoint struct {
-	Method string `json:"method"`
-	Path   string `json:"path"`
-}
-
-type ObservedCall struct {
-	Method string `json:"method"`
-	Path   string `json:"path"`
-	Count  int    `json:"count"`
-}
-
-type CoverageInput struct {
-	Known    []KnownEndpoint `json:"known"`
-	Observed []ObservedCall  `json:"observed"`
-}
-
-type EndpointCoverage struct {
-	Method                 string   `json:"method"`
-	Path                   string   `json:"path"`
-	HitCount               int      `json:"hitCount"`
-	ObservedPaths          []string `json:"observedPaths,omitempty"`
-	ObservedPathsTruncated bool     `json:"observedPathsTruncated"`
-}
-
-type CoverageResult struct {
-	TotalKnown      int                `json:"totalKnown"`
-	Covered         int                `json:"covered"`
-	CoveragePercent float64            `json:"coveragePercent"`
-	Endpoints       []EndpointCoverage `json:"endpoints"`
-	UnknownObserved []ObservedCall     `json:"unknownObserved,omitempty"`
-	Error           *UserError         `json:"error,omitempty"`
+type WebhookSampleResult struct {
+	OK    bool                  `json:"ok"`
+	Event *webhookcatcher.Event `json:"event,omitempty"`
+	Error string                `json:"error,omitempty"`
 }

@@ -321,6 +321,18 @@ func (w *browserWorld) mockRouteIsDirty() error {
 }
 
 func (w *browserWorld) mockApplyRoutes() error {
+	// Route controls dispatch input/change events synchronously, while the
+	// workspace enables Apply on its following render. Clicking immediately can
+	// hit the still-disabled button on a busy full-suite run and lose the only
+	// apply attempt.
+	if err := mockWait(
+		w,
+		`document.querySelector('.mock-server-page')?.getAttribute("aria-busy") === "false" &&
+			document.querySelector('[data-action="apply-routes"]')?.disabled === false`,
+		"route apply action to become ready",
+	); err != nil {
+		return err
+	}
 	var before int
 	if err := w.run(chromedp.Evaluate(
 		`globalThis.__VALIDEX_E2E__.calls.filter(

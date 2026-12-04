@@ -20,6 +20,8 @@ const (
 	collectionLibraryFilename      = "collection-library.json"
 	collectionLibraryLockFilename  = ".collection-library.lock"
 	collectionLibraryDirectoryName = "Validex"
+	collectionLibraryDataDirEnv    = "VALIDEX_DATA_DIR"
+	portableModeEnv                = "VALIDEX_PORTABLE_MODE"
 	// A JSON string can approximately double in size when encoded as an IPC
 	// argument. This ceiling keeps the worst case below the bridge limit.
 	maxCollectionLibraryDocumentBytes = 15 << 20
@@ -86,9 +88,32 @@ type collectionLibraryDocumentHeader struct {
 	State   json.RawMessage `json:"state"`
 }
 
+func cleanCollectionLibraryDataDir(dataDir string) (string, error) {
+	if strings.TrimSpace(dataDir) == "" {
+		return "", errors.New("collection library data directory is empty")
+	}
+	cleaned := filepath.Clean(strings.TrimSpace(dataDir))
+	if !filepath.IsAbs(cleaned) {
+		return "", errors.New("collection library data directory must be absolute")
+	}
+	volumeRoot := filepath.Clean(filepath.VolumeName(cleaned) + string(os.PathSeparator))
+	if cleaned == volumeRoot {
+		return "", errors.New("collection library data directory cannot be a filesystem root")
+	}
+	return cleaned, nil
+}
+
+func isPortableModeEnv() bool {
+	value := strings.ToLower(strings.TrimSpace(os.Getenv(portableModeEnv)))
+	return value == "1" || value == "true" || value == "yes"
+}
+
 func newDefaultCollectionLibraryRepository() collectionLibraryRepository {
 	return &fileCollectionLibraryRepository{
 		resolveDirectory: func() (string, error) {
+			if override := strings.TrimSpace(os.Getenv(collectionLibraryDataDirEnv)); override != "" {
+				return cleanCollectionLibraryDataDir(override)
+			}
 			configDirectory, err := os.UserConfigDir()
 			if err != nil {
 				return "", fmt.Errorf("resolve user config directory: %w", err)
@@ -104,18 +129,7 @@ func newDefaultCollectionLibraryRepository() collectionLibraryRepository {
 func newCollectionLibraryRepository(dataDir string) collectionLibraryRepository {
 	return &fileCollectionLibraryRepository{
 		resolveDirectory: func() (string, error) {
-			if strings.TrimSpace(dataDir) == "" {
-				return "", errors.New("collection library data directory is empty")
-			}
-			cleaned := filepath.Clean(dataDir)
-			if !filepath.IsAbs(cleaned) {
-				return "", errors.New("collection library data directory must be absolute")
-			}
-			volumeRoot := filepath.Clean(filepath.VolumeName(cleaned) + string(os.PathSeparator))
-			if cleaned == volumeRoot {
-				return "", errors.New("collection library data directory cannot be a filesystem root")
-			}
-			return cleaned, nil
+			return cleanCollectionLibraryDataDir(dataDir)
 		},
 	}
 }

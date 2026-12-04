@@ -1,0 +1,243 @@
+{
+  "$schema": "../schemas/performance-report.schema.json",
+  "runId": "0123456789abcdef0123456789abcdef",
+  "status": "completed",
+  "name": "catalog smoke and load",
+  "fingerprint": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  "executionFingerprint": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  "startedAt": "2026-09-23T12:00:00Z",
+  "finishedAt": "2026-09-23T12:00:40.1Z",
+  "elapsedMs": 40100,
+  "generator": {
+    "scope": "process",
+    "capturedUnixMs": 1790164840100,
+    "workerCount": 1,
+    "goroutines": 32,
+    "heapAllocBytes": 16777216,
+    "heapInUseBytes": 20971520,
+    "sysBytes": 50331648,
+    "numGc": 7
+  },
+  "metrics": {
+    "offeredIterations": 1000,
+    "startedIterations": 998,
+    "completedIterations": 998,
+    "droppedIterations": 2,
+    "successfulIterations": 990,
+    "failedIterations": 8,
+    "loadDurationMs": 40000,
+    "offerDurationMs": 40000,
+    "offeredRate": 25,
+    "achievedRate": 24.95,
+    "requestRate": 24.95,
+    "maxActiveVUs": 18,
+    "maxInFlightRequests": 17,
+    "schedulingDelay": {
+      "count": 998,
+      "minMs": 0.01,
+      "maxMs": 18.2,
+      "meanMs": 0.8,
+      "p50Ms": 0.4,
+      "p90Ms": 1.2,
+      "p95Ms": 2.1,
+      "p99Ms": 5.8
+    },
+    "timings": {
+      "dns": { "count": 12, "minMs": 0.2, "maxMs": 3, "meanMs": 0.8, "p50Ms": 0.6, "p90Ms": 1.2, "p95Ms": 1.8, "p99Ms": 3 },
+      "connect": { "count": 12, "minMs": 1, "maxMs": 12, "meanMs": 4, "p50Ms": 3, "p90Ms": 8, "p95Ms": 10, "p99Ms": 12 },
+      "tls": { "count": 12, "minMs": 2, "maxMs": 20, "meanMs": 7, "p50Ms": 6, "p90Ms": 14, "p95Ms": 17, "p99Ms": 20 },
+      "write": { "count": 998, "minMs": 0.02, "maxMs": 4, "meanMs": 0.2, "p50Ms": 0.1, "p90Ms": 0.3, "p95Ms": 0.5, "p99Ms": 1.1 },
+      "ttfb": { "count": 998, "minMs": 8, "maxMs": 800, "meanMs": 75, "p50Ms": 55, "p90Ms": 140, "p95Ms": 190, "p99Ms": 350 },
+      "download": { "count": 998, "minMs": 0.1, "maxMs": 40, "meanMs": 3, "p50Ms": 2, "p90Ms": 6, "p95Ms": 9, "p99Ms": 18 }
+    },
+    "lifecycle": {
+      "setup": {
+        "requests": 1, "wireRequests": 1, "reusedConnections": 0,
+        "successful": 1, "failed": 0, "checks": 1, "failedChecks": 0,
+        "bytesSent": 0, "bytesReceived": 640,
+        "latency": {
+          "all": { "count": 1, "minMs": 50, "maxMs": 50, "meanMs": 50, "p50Ms": 50, "p90Ms": 50, "p95Ms": 50, "p99Ms": 50 },
+          "success": { "count": 1, "minMs": 50, "maxMs": 50, "meanMs": 50, "p50Ms": 50, "p90Ms": 50, "p95Ms": 50, "p99Ms": 50 },
+          "failure": { "count": 0, "minMs": 0, "maxMs": 0, "meanMs": 0, "p50Ms": 0, "p90Ms": 0, "p95Ms": 0, "p99Ms": 0 }
+        }
+      },
+      "teardown": {
+        "requests": 1, "wireRequests": 1, "reusedConnections": 1,
+        "successful": 1, "failed": 0, "checks": 0, "failedChecks": 0,
+        "bytesSent": 0, "bytesReceived": 0,
+        "latency": {
+          "all": { "count": 1, "minMs": 20, "maxMs": 20, "meanMs": 20, "p50Ms": 20, "p90Ms": 20, "p95Ms": 20, "p99Ms": 20 },
+          "success": { "count": 1, "minMs": 20, "maxMs": 20, "meanMs": 20, "p50Ms": 20, "p90Ms": 20, "p95Ms": 20, "p99Ms": 20 },
+          "failure": { "count": 0, "minMs": 0, "maxMs": 0, "meanMs": 0, "p50Ms": 0, "p90Ms": 0, "p95Ms": 0, "p99Ms": 0 }
+        }
+      }
+    },
+    "requests": {
+      "requests": 998,
+      "wireRequests": 1000,
+      "reusedConnections": 986,
+      "successful": 990,
+      "failed": 8,
+      "checks": 1996,
+      "failedChecks": 8,
+      "bytesSent": 0,
+      "bytesReceived": 4000000,
+      "latency": {
+        "all": { "count": 998, "minMs": 10, "maxMs": 850, "meanMs": 80, "p50Ms": 58, "p90Ms": 150, "p95Ms": 200, "p99Ms": 380 },
+        "success": { "count": 990, "minMs": 10, "maxMs": 500, "meanMs": 76, "p50Ms": 57, "p90Ms": 145, "p95Ms": 190, "p99Ms": 330 },
+        "failure": { "count": 8, "minMs": 120, "maxMs": 850, "meanMs": 410, "p50Ms": 360, "p90Ms": 780, "p95Ms": 820, "p99Ms": 850 }
+      }
+    },
+    "byStage": {
+      "0": {
+        "requests": 998,
+        "wireRequests": 1000,
+        "reusedConnections": 986,
+        "successful": 990,
+        "failed": 8,
+        "checks": 1996,
+        "failedChecks": 8,
+        "bytesSent": 0,
+        "bytesReceived": 4000000,
+        "latency": {
+          "all": { "count": 998, "minMs": 10, "maxMs": 850, "meanMs": 80, "p50Ms": 58, "p90Ms": 150, "p95Ms": 200, "p99Ms": 380 },
+          "success": { "count": 990, "minMs": 10, "maxMs": 500, "meanMs": 76, "p50Ms": 57, "p90Ms": 145, "p95Ms": 190, "p99Ms": 330 },
+          "failure": { "count": 8, "minMs": 120, "maxMs": 850, "meanMs": 410, "p50Ms": 360, "p90Ms": 780, "p95Ms": 820, "p99Ms": 850 }
+        }
+      }
+    }
+  },
+  "samples": [
+    {
+      "iteration": 1,
+      "vu": 1,
+      "stageIndex": 0,
+      "stageName": "warm-up",
+      "stepId": "get-product",
+      "startedUnixMs": 1790164800060,
+      "durationMs": 82.4,
+      "schedulingDelayMs": 0.3,
+      "wireRequests": 1,
+      "timing": {
+        "writeMs": 0.2,
+        "ttfbMs": 78.8,
+        "downloadMs": 3.4
+      },
+      "statusCode": 200,
+      "success": true,
+      "assertions": [
+        {
+          "assertion": { "name": "returns OK", "target": "status", "operator": "equals", "expected": 200 },
+          "passed": true,
+          "exists": true,
+          "actual": 200
+        },
+        {
+          "assertion": { "name": "response stays fast", "target": "duration_ms", "operator": "less_than", "expected": 1000 },
+          "passed": true,
+          "exists": true,
+          "actual": 82.4
+        }
+      ],
+      "tags": {
+        "operation": "[SHA256:3daff2bcacd4738cf1dcbd6c309c211aeaebd0c9bc376cb568dd5cbaee6c941e]"
+      }
+    }
+  ],
+  "thresholds": [
+    {
+      "threshold": {
+        "name": "p95 latency",
+        "metric": "latency_p95_ms",
+        "operator": "lt",
+        "value": 500,
+        "scope": {}
+      },
+      "actual": 200,
+      "passed": true
+    }
+  ],
+  "plan": {
+    "version": "1",
+    "name": "catalog smoke and load",
+    "seed": 20260923,
+    "variables": {
+      "apiToken": "[REDACTED]"
+    },
+    "setup": [
+      {
+        "id": "setup",
+        "request": {
+          "method": "GET",
+          "url": "https://api.example.test/%5BSHA256:8fb6d5f37e8055ce720bd0b1d56587f88c0071f285966ba17e72b2b12672aa73%5D"
+        },
+        "assertions": [
+          { "target": "status", "operator": "equals", "expected": 200 }
+        ]
+      }
+    ],
+    "scenario": {
+      "steps": [
+        {
+          "id": "get-product",
+          "name": "Get one product",
+          "request": {
+            "method": "GET",
+            "url": "https://api.example.test/%5BSHA256:0a3e27b8ca818264d75c8d816c12922c0e6d1c919204e329c580fbc9429ab4f9%5D/%5BSHA256:fe675fe7aaee830b6fed09b64e034f84dcbdaeb429d9cccd4ebb90e15af8dd71%5D",
+            "headers": [
+              { "name": "Accept", "value": "[REDACTED]" },
+              { "name": "Authorization", "value": "[REDACTED]" }
+            ],
+            "timeoutMs": 5000
+          },
+          "assertions": [
+            { "name": "returns OK", "target": "status", "operator": "equals", "expected": 200 },
+            { "name": "response stays fast", "target": "duration_ms", "operator": "less_than", "expected": 1000 }
+          ],
+          "extractors": [
+            { "name": "requestId", "source": "header", "path": "X-Request-Id" }
+          ],
+          "tags": {
+            "operation": "[REDACTED]"
+          },
+          "thinkTimeMs": 100
+        }
+      ]
+    },
+    "teardown": [
+      {
+        "id": "teardown",
+        "request": {
+          "method": "DELETE",
+          "url": "https://api.example.test/%5BSHA256:fa1236b01ff592437be065a04abcd407b361cf63078d79e17b18a1e550994925%5D"
+        }
+      }
+    ],
+    "workload": {
+      "stages": [
+        {
+          "name": "warm-up",
+          "model": "constant-arrival-rate",
+          "durationMs": 40000,
+          "maxVUs": 18,
+          "ratePerSecond": 25
+        }
+      ]
+    },
+    "transport": {
+      "connectionMode": "warm",
+      "cookieJarPerVu": true,
+      "followRedirects": true,
+      "defaultTimeoutMs": 5000,
+      "requestBodyLimitBytes": 4194304,
+      "responseBodyLimitBytes": 524288,
+      "responseHeaderLimitBytes": 1048576,
+      "maxContentEncodings": 4
+    },
+    "correlation": {},
+    "thresholds": [
+      { "name": "p95 latency", "metric": "latency_p95_ms", "operator": "lt", "value": 500, "scope": {} }
+    ]
+  },
+  "durationMs": 40100
+}

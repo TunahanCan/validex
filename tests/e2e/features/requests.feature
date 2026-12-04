@@ -64,6 +64,33 @@ Feature: Compose requests and inspect responses
       | Body      | format a JSON request body   |
       | Variables | add an environment override  |
 
+  @editor @tls @security
+  Scenario: Control TLS certificate verification per request
+    Given I have an editable request
+    Then TLS certificate verification is enabled for the active request
+    When I disable TLS certificate verification
+    And I send the active request
+    Then the last bridge request has TLS certificate verification "disabled"
+    When I enable TLS certificate verification
+    And I send the active request
+    Then the last bridge request has TLS certificate verification "enabled"
+    And the application has no uncaught frontend error
+
+  @editor @body @content-type
+  Scenario: Inspect a polished JSON body and opt out of its generated Content-Type
+    Given I have an editable request
+    When I open the "Body" request section
+    And I enter a JSON request body with HTML-like text and enough lines to scroll
+    Then the JSON request body editor safely shows status, highlighting, line numbers, and synchronized scrolling
+    When I open the "Headers" request section
+    Then one generated application/json Content-Type header is visible
+    When I send the active request
+    Then the last bridge request has exactly one enabled generated application/json Content-Type header
+    When I disable the generated Content-Type header
+    And I send the active request
+    Then the last bridge request has no enabled Content-Type header
+    And the application has no uncaught frontend error
+
   @import @curl
   Scenario: Import a cURL command into a new request
     Given I am on the requests welcome screen
@@ -141,6 +168,14 @@ Feature: Compose requests and inspect responses
     Then the override is gone and focus moves to the remaining variable value
     And the application has no uncaught frontend error
 
+  @request-actions @variables
+  Scenario: Inspect and create template variables from the request URL
+    Given I have a Local request URL with a resolved and missing variable
+    Then the resolved URL variable exposes its value and remains editable
+    When I choose to create the missing URL variable
+    Then the Variables editor is prefilled for it and its value receives focus
+    And the application has no uncaught frontend error
+
   @request-actions @response @clipboard
   Scenario: Copy the formatted body, raw response, and trace identifier
     Given the active request has the "rich JSON response" result
@@ -169,10 +204,12 @@ Feature: Compose requests and inspect responses
     Then only its exact variable reference is copied and its copy action keeps focus
     When I reveal and hide context panel secrets
     Then the secret value is revealed, remasked, and the toggle keeps focus
-    When I add an Authorization header from the context panel
-    Then a disabled safe Authorization template is added and the replacement action has focus
+    When I configure Basic Auth with username "api-user" and password "post-secret"
+    Then Basic Auth is ready and its password remains masked
     When I open request headers from the context panel
-    Then the Headers request section is active and the context action keeps focus
+    Then the Headers request section shows one enabled Basic Authorization header and the context action keeps focus
+    When I replace the generated Basic header with a manual Bearer header
+    Then the Auth panel identifies the manually edited Authorization header
     And the application has no uncaught frontend error
 
   @request-actions @tabs @context-menu

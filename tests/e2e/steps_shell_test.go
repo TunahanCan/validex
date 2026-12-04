@@ -789,7 +789,7 @@ func (w *browserWorld) shellConfigureBootstrapSuccess() error {
 	return w.run(chromedp.Evaluate(`globalThis.__VALIDEX_E2E__.configure({
 		overrides: {
 			Bootstrap: {
-				appVersion: "0.2.0-e2e",
+				appVersion: "2.0.0-e2e",
 				workspaceId: "validex-e2e",
 				workspaceName: "Recovered E2E Workspace",
 				environments: [

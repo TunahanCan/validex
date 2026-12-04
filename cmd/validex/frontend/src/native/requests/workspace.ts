@@ -13,7 +13,7 @@ import {
   FEEDBACK_TONE,
   notify,
 } from "../../core/feedback.js";
-import { icon } from "../../core/icons.js";
+import { icon, type IconName } from "../../core/icons.js";
 import {
   confirmDialog,
   openMenu,
@@ -25,7 +25,8 @@ import {
 } from "../../i18n/messages.js";
 import { subscribeLocale, t } from "../../i18n/locale.js";
 import { backend } from "../../lib/backend.js";
-import { localizedBootstrapEnvironmentName } from "../../lib/bootstrap.js";
+import { resolveWorkspaceVariables } from "../../lib/environments.js";
+import { formatShortcut } from "../../lib/platform.js";
 import {
   hasLocalizedUserError,
   localizeUserError,
@@ -63,6 +64,19 @@ import {
 } from "../../features/requests/model/curlImport.js";
 import { requestNameFromURL } from "../../features/requests/model/requestName.js";
 import {
+  AUTOMATIC_JSON_HEADER_ID_PREFIX,
+  REQUEST_BODY_LIVE_MAX_CHARACTERS,
+  analyzeRequestBody,
+  effectiveContentTypeHeader,
+  isAutomaticJSONContentTypeHeader,
+  isContentTypeHeader,
+  synchronizeAutomaticJSONContentType,
+} from "../../features/requests/model/requestBody.js";
+import {
+  SAVED_REQUEST_NAME_LENGTH_LIMITS,
+  duplicatedLibraryName,
+} from "../../features/collections/model.js";
+import {
   collectionLibraryStore,
 } from "../../stores/collectionLibrary.js";
 import {
@@ -89,6 +103,8 @@ import {
   type ResponseSplitPlacement,
 } from "./interaction.js";
 import {
+  requestBodyHighlightMarkup,
+  requestBodyLineNumbers,
   requestRenderScope,
   requestTabItemsMarkup,
   requestTabsMarkup,
@@ -147,7 +163,6 @@ function curlWarningLabel(warning: CurlImportWarning): string {
     http_version: "requests.curlImport.warning.httpVersion",
     path_as_is: "requests.curlImport.warning.pathAsIs",
     redirect_policy: "requests.curlImport.warning.redirect",
-    tls_policy: "requests.curlImport.warning.tls",
   };
   return t(keys[warning]);
 }
@@ -187,20 +202,16 @@ function variablesFor(
   values: Record<string, string>;
   overridden: ReadonlySet<string>;
 } {
-  const state = workspaceStore.getState();
-  const environment =
-    bootstrap.environments.find(
-      (candidate) => candidate.id === state.activeEnvironmentID,
-    ) ?? bootstrap.environments[0];
-  const environmentID = environment?.id ?? "none";
-  const overrides = state.environmentVariables[environmentID] ?? {};
+  const resolved = resolveWorkspaceVariables(
+    bootstrap,
+    workspaceStore.getState(),
+  );
   return {
-    environmentID,
-    environmentName: environment
-      ? localizedBootstrapEnvironmentName(environment)
-      : t("requests.workbench.workspace"),
-    values: { ...(environment?.variables ?? {}), ...overrides },
-    overridden: new Set(Object.keys(overrides)),
+    environmentID: resolved.environmentID,
+    environmentName:
+      resolved.environmentName || t("requests.workbench.workspace"),
+    values: resolved.values,
+    overridden: resolved.overridden,
   };
 }
 
@@ -249,15 +260,24 @@ function readHeaders(root: HTMLElement, current: readonly KeyValue[]): KeyValue[
     const value = (field: string) =>
       row.querySelector<HTMLInputElement>(`[data-header-field="${field}"]`)
         ?.value ?? "";
+    const key = value("key");
+    const headerValue = value("value");
+    const description = value("description");
+    const manuallyEdited = Boolean(
+      previous &&
+        (previous.key !== key ||
+          previous.value !== headerValue ||
+          (previous.description ?? "") !== description),
+    );
     return {
       id: previous?.id ?? crypto.randomUUID(),
       enabled:
         row.querySelector<HTMLInputElement>('[data-header-field="enabled"]')
           ?.checked ?? true,
-      key: value("key"),
-      value: value("value"),
-      description: value("description"),
-      source: previous?.source ?? "Manual",
+      key,
+      value: headerValue,
+      description,
+      source: manuallyEdited ? "Manual" : (previous?.source ?? "Manual"),
     };
   });
 }
@@ -301,6 +321,16 @@ export function mountRequestWorkspace(
   let importedNotice = "";
   let importedNoticeTone: "info" | "danger" = "info";
   let importingOpenAPI = false;
+  const bodyEditorResizeObserver =
+    typeof ResizeObserver === "function"
+      ? new ResizeObserver((entries) => {
+          for (const entry of entries) {
+            if (entry.target instanceof HTMLTextAreaElement) {
+              syncRequestBodyEditorScroll(entry.target);
+            }
+          }
+        })
+      : undefined;
   let newVariableDraft = {
     environmentID: variablesFor(bootstrap).environmentID,
     key: "",
@@ -311,6 +341,7 @@ export function mountRequestWorkspace(
     for (const dialog of requestDialogs) dialog.dispose();
     requestDialogs.clear();
   });
+  lifecycle.add(() => bodyEditorResizeObserver?.disconnect());
 
   const activeTab = (): RequestTab | undefined => {
     const state = workspaceStore.getState();
@@ -421,6 +452,10 @@ export function mountRequestWorkspace(
       const selector = contextualSelector(rowAttribute, fieldAttribute);
       if (selector) return selector;
     }
+    const urlVariableStart = element.dataset.urlVariableStart;
+    if (urlVariableStart !== undefined) {
+      return `[data-url-variable-start="${CSS.escape(urlVariableStart)}"]`;
+    }
     const variableRow = element.closest<HTMLElement>("[data-variable-row]");
     const variableKey = variableRow?.dataset.variableRow;
     if (variableKey) {
@@ -502,6 +537,186 @@ export function mountRequestWorkspace(
       return next;
     }
     return existing;
+  };
+
+  const reconcileAutomaticJSONHeader = (
+    tab: RequestTab,
+    draft: RequestDraft,
+    resolvedBody: string,
+  ): boolean => {
+    const next = synchronizeAutomaticJSONContentType(draft.headers, {
+      method: draft.method,
+      body: resolvedBody,
+      id: `${AUTOMATIC_JSON_HEADER_ID_PREFIX}${crypto.randomUUID()}`,
+      description: t("requests.editor.body.generatedHeaderDescription"),
+      maxJSONCharacters: REQUEST_BODY_LIVE_MAX_CHARACTERS,
+    });
+    if (JSON.stringify(next) === JSON.stringify(draft.headers)) return false;
+    draft.headers = next;
+    markDraftFields(tab.id, ["headers"]);
+    return true;
+  };
+
+  const syncRequestBodyEditorScroll = (editor: HTMLTextAreaElement): void => {
+    const surface = editor.closest<HTMLElement>("[data-request-body-editor]");
+    const highlight = surface?.querySelector<HTMLElement>(
+      "[data-request-body-highlight]",
+    );
+    const lines = surface?.querySelector<HTMLElement>(
+      "[data-request-body-lines]",
+    );
+    if (highlight) {
+      highlight.style.width = `${editor.clientWidth}px`;
+      highlight.style.height = `${editor.clientHeight}px`;
+      highlight.scrollTop = editor.scrollTop;
+      highlight.scrollLeft = editor.scrollLeft;
+    }
+    if (lines) lines.scrollTop = editor.scrollTop;
+  };
+
+  const refreshRequestBodyEditor = (
+    editor: HTMLTextAreaElement,
+    draft: RequestDraft,
+  ): void => {
+    const surface = editor.closest<HTMLElement>("[data-request-body-editor]");
+    if (!surface) return;
+    const analysis = analyzeRequestBody(draft.body);
+    surface.dataset.requestBodyKind = analysis.kind;
+    surface.dataset.requestBodyValidity = analysis.validity;
+    surface.dataset.requestBodyPreview = analysis.previewLimited
+      ? "limited"
+      : "syntax";
+    editor.setAttribute(
+      "aria-invalid",
+      analysis.validity === "invalid" ? "true" : "false",
+    );
+
+    const kindLabel =
+      analysis.kind === "json"
+        ? t("requests.editor.body.kindJSON")
+        : t("requests.editor.body.kindRaw");
+    const validityLabel =
+      analysis.validity === "valid"
+        ? t("requests.editor.body.validJSON")
+        : analysis.validity === "invalid"
+          ? t("requests.editor.body.invalidJSONShort")
+          : analysis.validity === "skipped"
+            ? t("requests.editor.body.previewPaused")
+            : analysis.validity === "empty"
+              ? t("requests.editor.body.empty")
+              : t("requests.editor.body.raw");
+    const validityIcon: IconName =
+      analysis.validity === "valid"
+        ? "check"
+        : analysis.validity === "invalid"
+          ? "warning"
+          : "info";
+    const kind = surface.querySelector<HTMLElement>(
+      "[data-request-body-kind-label]",
+    );
+    if (kind) {
+      setHTML(kind, html`<span aria-hidden="true">{ }</span> ${kindLabel}`);
+    }
+    const validity = surface.querySelector<HTMLElement>(
+      "[data-request-body-validation]",
+    );
+    if (validity) {
+      validity.classList.remove(
+        "valid",
+        "invalid",
+        "empty",
+        "neutral",
+        "skipped",
+      );
+      validity.classList.add(analysis.validity);
+      setHTML(
+        validity,
+        html`${icon(validityIcon, 13)}<span data-request-body-validity-label
+          >${validityLabel}</span
+        >`,
+      );
+    }
+
+    const contentType = effectiveContentTypeHeader(draft.headers);
+    const automaticContentType = contentType
+      ? isAutomaticJSONContentTypeHeader(contentType)
+      : analysis.validity === "valid";
+    const contentTypeState =
+      contentType?.enabled === false
+        ? "suppressed"
+        : automaticContentType
+          ? "automatic"
+          : contentType
+            ? "explicit"
+            : "none";
+    const contentTypeLabel =
+      contentTypeState === "suppressed"
+        ? t("requests.editor.body.contentTypeDisabled")
+        : contentTypeState === "automatic"
+          ? t("requests.editor.body.contentTypeAutomatic")
+          : contentType
+            ? t("requests.editor.body.contentTypeExplicit", {
+                value: contentType.value || "—",
+              })
+            : t("requests.editor.body.contentTypeNone");
+    surface.dataset.requestBodyContentType = contentTypeState;
+    const contentTypeStatus = surface.querySelector<HTMLElement>(
+      "[data-request-body-content-type-label]",
+    );
+    if (contentTypeStatus) {
+      contentTypeStatus.classList.remove(
+        "automatic",
+        "explicit",
+        "suppressed",
+        "none",
+      );
+      contentTypeStatus.classList.add(contentTypeState);
+      contentTypeStatus.textContent = contentTypeLabel;
+      contentTypeStatus.title = contentTypeLabel;
+    }
+
+    const highlight = surface.querySelector<HTMLElement>(
+      "[data-request-body-highlight]",
+    );
+    if (highlight) {
+      setHTML(
+        highlight,
+        html`${requestBodyHighlightMarkup(draft.body, analysis)}${analysis.previewLimited ? "" : "\n"}`,
+      );
+    }
+    const lines = surface.querySelector<HTMLElement>(
+      "[data-request-body-lines]",
+    );
+    if (lines) {
+      lines.textContent = analysis.previewLimited
+        ? ""
+        : requestBodyLineNumbers(analysis.lineCount);
+    }
+    const statusValidity = surface.querySelector<HTMLElement>(
+      "[data-request-body-status-validity]",
+    );
+    if (statusValidity) statusValidity.textContent = validityLabel;
+    const statusContentType = surface.querySelector<HTMLElement>(
+      "[data-request-body-status-content-type]",
+    );
+    if (statusContentType) statusContentType.textContent = contentTypeLabel;
+    const statusLines = surface.querySelector<HTMLElement>(
+      "[data-request-body-status-lines]",
+    );
+    if (statusLines && !analysis.previewLimited) {
+      statusLines.textContent = t("requests.editor.body.lineCount", {
+        count: analysis.lineCount,
+      });
+    }
+    const statusBytes = surface.querySelector<HTMLElement>(
+      "[data-request-body-status-bytes]",
+    );
+    if (statusBytes && !analysis.previewLimited) {
+      statusBytes.textContent = t("requests.editor.body.byteCount", {
+        count: analysis.byteCount,
+      });
+    }
+    syncRequestBodyEditorScroll(editor);
   };
 
   const scheduleDraftFlush = () => {
@@ -586,6 +801,9 @@ export function mountRequestWorkspace(
     const method = form.querySelector<HTMLSelectElement>('[name="method"]');
     const url = form.querySelector<HTMLInputElement>('[name="url"]');
     const body = form.querySelector<HTMLTextAreaElement>('[name="body"]');
+    const verifyCertificates = form.querySelector<HTMLInputElement>(
+      '[name="verifyCertificates"]',
+    );
     if (method && draft.method !== method.value) {
       draft.method = method.value as HTTPMethod;
       changedFields.push("method");
@@ -597,6 +815,13 @@ export function mountRequestWorkspace(
     if (body && draft.body !== body.value) {
       draft.body = body.value;
       changedFields.push("body");
+    }
+    if (
+      verifyCertificates &&
+      Boolean(draft.insecureSkipVerify) === verifyCertificates.checked
+    ) {
+      draft.insecureSkipVerify = !verifyCertificates.checked;
+      changedFields.push("insecureSkipVerify");
     }
     if (form.querySelector("[data-header-row]")) {
       const headers = readHeaders(root, draft.headers);
@@ -759,6 +984,14 @@ export function mountRequestWorkspace(
           }
         }
       }
+      const renderedBodyEditor = root.querySelector<HTMLTextAreaElement>(
+        "[data-request-body-input]",
+      );
+      bodyEditorResizeObserver?.disconnect();
+      if (renderedBodyEditor) {
+        syncRequestBodyEditorScroll(renderedBodyEditor);
+        bodyEditorResizeObserver?.observe(renderedBodyEditor);
+      }
       editorRenderPending = false;
     } finally {
       rendering = false;
@@ -832,14 +1065,26 @@ export function mountRequestWorkspace(
           : t("requests.workbench.sendShortcut");
   };
 
+  let pendingFocusFrame: number | undefined;
+  const cancelPendingFocus = () => {
+    if (pendingFocusFrame !== undefined) {
+      window.cancelAnimationFrame(pendingFocusFrame);
+      pendingFocusFrame = undefined;
+    }
+  };
+
   const focusElementAfterRender = (id: string) => {
-    window.requestAnimationFrame(() => {
+    cancelPendingFocus();
+    pendingFocusFrame = window.requestAnimationFrame(() => {
+      pendingFocusFrame = undefined;
       if (!disposed) document.getElementById(id)?.focus();
     });
   };
 
   const focusSelectorAfterRender = (...selectors: string[]) => {
-    window.requestAnimationFrame(() => {
+    cancelPendingFocus();
+    pendingFocusFrame = window.requestAnimationFrame(() => {
+      pendingFocusFrame = undefined;
       if (disposed) return;
       for (const selector of selectors) {
         const target = root.querySelector<HTMLElement>(selector);
@@ -849,6 +1094,31 @@ export function mountRequestWorkspace(
         }
       }
     });
+  };
+
+  const duplicateRequestTab = (tabID: string): boolean => {
+    const source = workspaceStore
+      .getState()
+      .tabs.find((tab) => tab.id === tabID);
+    if (!source || source.running) return false;
+
+    captureDraft();
+    flushPendingDrafts();
+    const current = workspaceStore
+      .getState()
+      .tabs.find((tab) => tab.id === tabID);
+    if (!current || current.running) return false;
+    const duplicateName = duplicatedLibraryName(
+      current.name,
+      t("requests.tabs.copySuffix"),
+      SAVED_REQUEST_NAME_LENGTH_LIMITS,
+    );
+    if (!duplicateName) return false;
+    workspaceStore.getState().duplicateTab(current.id, duplicateName);
+    const duplicateID = workspaceStore.getState().activeTabID;
+    if (!duplicateID || duplicateID === current.id) return false;
+    focusElementAfterRender(`request-tab-${duplicateID}`);
+    return true;
   };
 
   const focusRequestSendIfFocusWasLost = (requestID: string): void => {
@@ -956,6 +1226,13 @@ export function mountRequestWorkspace(
       render();
       return;
     }
+    sent.headers = synchronizeAutomaticJSONContentType(sent.headers, {
+      method: sent.method,
+      body: resolution.resolve(sent.body),
+      id: `${AUTOMATIC_JSON_HEADER_ID_PREFIX}${crypto.randomUUID()}`,
+      description: t("requests.editor.body.generatedHeaderDescription"),
+    });
+    draft.headers = sent.headers.map((header) => ({ ...header }));
     workspaceStore.getState().updateTab(requestTab.id, {
       running: true,
       error: false,
@@ -965,6 +1242,7 @@ export function mountRequestWorkspace(
       url: sent.url,
       body: sent.body,
       headers: sent.headers.map((header) => ({ ...header })),
+      insecureSkipVerify: Boolean(sent.insecureSkipVerify),
       dirty:
         requestTab.dirty || !requestDraftMatchesTab(sent, requestTab),
     });
@@ -979,8 +1257,9 @@ export function mountRequestWorkspace(
         body: sent.body,
         variables: resolution.values,
         literalValues: Boolean(requestTab.literalValues),
-        timeoutMs: 30_000,
+        timeoutMs: 300_000,
         saveHistory: true,
+        insecureSkipVerify: Boolean(sent.insecureSkipVerify),
       });
       if (disposed || !operationIsCurrent()) return;
       if (result.response) {
@@ -1050,6 +1329,23 @@ export function mountRequestWorkspace(
           }
         }
         if (!operationIsCurrent()) return;
+        const envMeta = variablesFor(bootstrap);
+        workspaceStore.getState().recordRequestHistory({
+          name: requestTab.name,
+          method: sent.method,
+          url: sent.url,
+          resolvedUrl: response.resolvedUrl || resolution.resolvedURL,
+          headers: sent.headers,
+          body: sent.body,
+          insecureSkipVerify: Boolean(sent.insecureSkipVerify),
+          literalValues: Boolean(requestTab.literalValues),
+          environmentId: envMeta.environmentID,
+          environmentName: envMeta.environmentName,
+          statusCode: response.statusCode,
+          statusText: response.status,
+          durationMs: response.durationMs,
+          sizeBytes: response.sizeBytes,
+        });
         workspaceStore.getState().updateTab(requestTab.id, {
           running: false,
           error: false,
@@ -1059,6 +1355,22 @@ export function mountRequestWorkspace(
         focusRequestSendIfFocusWasLost(requestTab.id);
       } else {
         if (!operationIsCurrent()) return;
+        if (result.error?.code !== "request_canceled") {
+          const envMeta = variablesFor(bootstrap);
+          workspaceStore.getState().recordRequestHistory({
+            name: requestTab.name,
+            method: sent.method,
+            url: sent.url,
+            resolvedUrl: resolution.resolvedURL,
+            headers: sent.headers,
+            body: sent.body,
+            insecureSkipVerify: Boolean(sent.insecureSkipVerify),
+            literalValues: Boolean(requestTab.literalValues),
+            environmentId: envMeta.environmentID,
+            environmentName: envMeta.environmentName,
+            errorMessage: result.error?.message || result.error?.title || "Request failed",
+          });
+        }
         workspaceStore.getState().updateTab(requestTab.id, {
           running: false,
           error: result.error?.code !== "request_canceled",
@@ -1201,7 +1513,20 @@ export function mountRequestWorkspace(
       "--url",
       quote(resolution.resolvedURL),
     ];
-    for (const header of draft.headers) {
+    if (draft.insecureSkipVerify) {
+      parts.splice(1, 0, "--insecure");
+    }
+    const resolvedBody = resolution.resolve(draft.body);
+    const effectiveHeaders = synchronizeAutomaticJSONContentType(
+      draft.headers,
+      {
+        method: draft.method,
+        body: resolvedBody,
+        id: `${AUTOMATIC_JSON_HEADER_ID_PREFIX}curl-export`,
+        description: t("requests.editor.body.generatedHeaderDescription"),
+      },
+    );
+    for (const header of effectiveHeaders) {
       if (!header.enabled || !header.key) continue;
       parts.push(
         "--header",
@@ -1209,9 +1534,16 @@ export function mountRequestWorkspace(
       );
     }
     if (methodAllowsBody(draft.method) && draft.body) {
+      if (
+        !effectiveHeaders.some(
+          (header) => header.enabled && isContentTypeHeader(header),
+        )
+      ) {
+        parts.push("--header", quote("Content-Type:"));
+      }
       parts.push(
         "--data-raw",
-        quote(resolution.resolve(draft.body)),
+        quote(resolvedBody),
       );
     }
     void copyToClipboard(parts.join(" "), t("common.copied"));
@@ -1279,6 +1611,7 @@ export function mountRequestWorkspace(
       body: request.body,
       headers,
       literalValues: true,
+      insecureSkipVerify: request.insecureSkipVerify,
       sessionOnly: true,
       dirty: true,
       error: false,
@@ -1477,6 +1810,8 @@ export function mountRequestWorkspace(
       currentTab.method === draft.method &&
       currentTab.url === draft.url &&
       currentTab.body === draft.body &&
+      Boolean(currentTab.insecureSkipVerify) ===
+        Boolean(draft.insecureSkipVerify) &&
       JSON.stringify(currentTab.headers) === JSON.stringify(draft.headers);
     if (durable && !secretsRemoved && unchanged) {
       workspaceStore.getState().updateTab(tab.id, { dirty: false });
@@ -1884,6 +2219,9 @@ export function mountRequestWorkspace(
         draft.body = target.value;
         markDraftFields(tab.id, ["body"]);
       }
+      const resolution = requestVariableResolution(tab, draft, bootstrap);
+      reconcileAutomaticJSONHeader(tab, draft, resolution.resolve(draft.body));
+      refreshRequestBodyEditor(target, draft);
     } else if (
       target instanceof HTMLInputElement &&
       target.dataset.headerField
@@ -1932,6 +2270,7 @@ export function mountRequestWorkspace(
         } finally {
           suppressStoreRender -= 1;
         }
+        editorRenderPending = true;
       }
     } else if (
       target instanceof HTMLInputElement &&
@@ -1964,6 +2303,20 @@ export function mountRequestWorkspace(
     syncSendButton(tab, draft);
   });
 
+  lifecycle.listen(
+    root,
+    "scroll",
+    (event) => {
+      if (
+        event.target instanceof HTMLTextAreaElement &&
+        event.target.hasAttribute("data-request-body-input")
+      ) {
+        syncRequestBodyEditorScroll(event.target);
+      }
+    },
+    true,
+  );
+
   lifecycle.listen(root, "change", (event) => {
     const target = event.target;
     const tab = requestTabForElement(target);
@@ -1995,6 +2348,19 @@ export function mountRequestWorkspace(
         ),
       );
       render();
+    } else if (
+      target instanceof HTMLInputElement &&
+      target.name === "verifyCertificates"
+    ) {
+      draft.insecureSkipVerify = !target.checked;
+      updateDraftInStore(tab, ["insecureSkipVerify"], true);
+      announce(
+        t(
+          target.checked
+            ? "requests.workbench.tlsVerificationEnabled"
+            : "requests.workbench.tlsVerificationDisabled",
+        ),
+      );
     } else if (
       target instanceof HTMLInputElement &&
       target.dataset.headerField
@@ -2034,6 +2400,7 @@ export function mountRequestWorkspace(
   });
 
   lifecycle.listen(root, "focusout", (event) => {
+    cancelPendingFocus();
     const target = event.target;
     const tab = requestTabForElement(target);
     if (!tab || tab.running) return;
@@ -2099,6 +2466,7 @@ export function mountRequestWorkspace(
           } finally {
             suppressStoreRender -= 1;
           }
+          editorRenderPending = true;
         }
       }
     }
@@ -2172,7 +2540,15 @@ export function mountRequestWorkspace(
     const action = target?.dataset.action;
     if (!action) return;
     const tab = activeTab();
-    if (action === "new-request") {
+    if (action === "set-response-placement") {
+      const placement = target?.dataset.placement;
+      if (placement === "horizontal" || placement === "vertical") {
+        captureDraft();
+        flushPendingDrafts();
+        workspaceStore.getState().setResponsePlacement(placement);
+      }
+      return;
+    } else if (action === "new-request") {
       captureDraft();
       flushPendingDrafts();
       applicationCommands.openRequestDraft({
@@ -2334,6 +2710,12 @@ export function mountRequestWorkspace(
             action === "format-body"
               ? JSON.stringify(parsed, null, 2)
               : JSON.stringify(parsed);
+          const resolution = requestVariableResolution(tab, draft, bootstrap);
+          reconcileAutomaticJSONHeader(
+            tab,
+            draft,
+            resolution.resolve(draft.body),
+          );
           updateDraftInStore(tab, ["body"], true);
           notify({
             message: t(
@@ -2387,6 +2769,43 @@ export function mountRequestWorkspace(
         } else {
           focusSelectorAfterRender('[data-action="add-query"]');
         }
+      } else if (action === "edit-url-variable") {
+        const urlInput = root.querySelector<HTMLInputElement>('[name="url"]');
+        const start = Number(target.dataset.urlVariableStart);
+        const end = Number(target.dataset.urlVariableEnd);
+        if (
+          urlInput &&
+          Number.isInteger(start) &&
+          Number.isInteger(end) &&
+          start >= 0 &&
+          end >= start
+        ) {
+          urlInput.focus({ preventScroll: true });
+          urlInput.setSelectionRange(start, end);
+        }
+      } else if (
+        action === "create-missing-variable" &&
+        target.dataset.key
+      ) {
+        captureDraft();
+        const key = target.dataset.key;
+        const variables = variablesFor(bootstrap);
+        const existing = Object.hasOwn(variables.values, key);
+        if (!existing) {
+          newVariableDraft = {
+            environmentID: variables.environmentID,
+            key,
+            value: "",
+          };
+        }
+        workspaceStore.getState().updateTab(tab.id, {
+          requestSection: "variables",
+        });
+        focusSelectorAfterRender(
+          existing
+            ? `[data-variable-row="${CSS.escape(key)}"] [data-variable-value]`
+            : "[data-new-variable-value]",
+        );
       } else if (action === "add-variable") {
         const keyInput =
           root.querySelector<HTMLInputElement>("[data-new-variable-key]");
@@ -2832,18 +3251,10 @@ export function mountRequestWorkspace(
         {
           label: t("requests.tabs.duplicate"),
           icon: "copy",
+          shortcut: formatShortcut("Mod+D"),
           disabled: tab.running,
           action: () => {
-            workspaceStore
-              .getState()
-              .duplicateTab(
-                tabID,
-                t("requests.tabs.duplicateName", { name: tab.name }),
-              );
-            const duplicateID = workspaceStore.getState().activeTabID;
-            if (duplicateID) {
-              focusElementAfterRender(`request-tab-${duplicateID}`);
-            }
+            duplicateRequestTab(tabID);
           },
         },
         { kind: "separator" },
@@ -2877,7 +3288,10 @@ export function mountRequestWorkspace(
   lifecycle.listen(window, "keydown", (event) => {
     if (event.defaultPrevented || event.isComposing) return;
     const command = event.metaKey || event.ctrlKey;
-    if (!command || event.key.toLowerCase() !== "s") return;
+    if (!command) return;
+    const key = event.key.toLowerCase();
+    if (key !== "s" && key !== "d") return;
+    if (key === "d" && (event.altKey || event.shiftKey)) return;
     const state = workspaceStore.getState();
     if (
       state.activeView !== "requests" ||
@@ -2890,6 +3304,10 @@ export function mountRequestWorkspace(
     const tab = activeTab();
     if (!tab || tab.running) return;
     event.preventDefault();
+    if (key === "d") {
+      duplicateRequestTab(tab.id);
+      return;
+    }
     captureDraft();
     flushPendingDrafts();
     const currentTab = activeTab();

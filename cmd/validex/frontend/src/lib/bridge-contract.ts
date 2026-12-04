@@ -1,15 +1,11 @@
 import type {
-  ActuatorInspectResult,
   ContractCheckResult,
-  CoverageResult,
-  EnvironmentCompareResult,
   ImportSpecResult,
-  LogSearchResult,
+  JWTVerificationResult,
   MockServerSnapshot,
   ResponseEnvelope,
   SendResult,
   SSEResult,
-  ThreadDumpResult,
 } from "./types.js";
 
 function listOrEmpty<T>(value: T[] | null | undefined): T[] {
@@ -83,56 +79,19 @@ export function normalizeSSEResult(result: SSEResult): SSEResult {
   };
 }
 
-export function normalizeActuatorInspectResult(
-  result: ActuatorInspectResult,
-): ActuatorInspectResult {
-  const metrics = result.metrics ?? { capturedAt: "", metrics: {} };
+export function normalizeJWTVerificationResult(
+  result: JWTVerificationResult,
+): JWTVerificationResult {
+  const status = ["verified", "failed", "unsupported", "not_configured"].includes(
+    result.status,
+  )
+    ? result.status
+    : "failed";
   return {
     ...result,
-    health: result.health
-      ? { ...result.health, data: recordOrEmpty(result.health.data) }
-      : undefined,
-    mappings: result.mappings
-      ? { ...result.mappings, data: recordOrEmpty(result.mappings.data) }
-      : undefined,
-    metrics: {
-      ...metrics,
-      metrics: recordOrEmpty(metrics.metrics),
-    },
-    deltas: listOrEmpty(result.deltas),
-  };
-}
-
-export function normalizeEnvironmentCompareResult(
-  result: EnvironmentCompareResult,
-): EnvironmentCompareResult {
-  return {
-    ...result,
-    responses: listOrEmpty(result.responses),
-    comparisons: listOrEmpty(result.comparisons),
-  };
-}
-
-export function normalizeThreadDumpResult(
-  result: ThreadDumpResult,
-): ThreadDumpResult {
-  return { ...result, stateCounts: recordOrEmpty(result.stateCounts) };
-}
-
-export function normalizeLogSearchResult(
-  result: LogSearchResult,
-): LogSearchResult {
-  return { ...result, matches: listOrEmpty(result.matches) };
-}
-
-export function normalizeCoverageResult(
-  result: CoverageResult,
-): CoverageResult {
-  return {
-    ...result,
-    endpoints: listOrEmpty(result.endpoints).map((endpoint) => ({
-      ...endpoint,
-      observedPathsTruncated: endpoint.observedPathsTruncated === true,
-    })),
+    status: status as JWTVerificationResult["status"],
+    signatureVerified: result.signatureVerified === true,
+    claimsMatched: result.claimsMatched === true,
+    findings: listOrEmpty(result.findings),
   };
 }

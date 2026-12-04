@@ -73,8 +73,12 @@ func prepareRequest(request Request, variables map[string]string, limits Limits)
 		}}
 	}
 
-	headers := make([]httpexec.HeaderField, 0, len(request.Headers))
+	headers := make([]httpexec.HeaderField, 0, len(request.Headers)+1)
+	contentTypeDeclared := false
 	for _, header := range request.Headers {
+		if strings.EqualFold(strings.TrimSpace(header.Key), "Content-Type") {
+			contentTypeDeclared = true
+		}
 		if !header.Enabled {
 			continue
 		}
@@ -135,6 +139,12 @@ func prepareRequest(request Request, variables map[string]string, limits Limits)
 	if !httpexec.MethodAllowsBody(method) {
 		resolvedBody = ""
 	}
+	body := []byte(resolvedBody)
+	headers = httpexec.AppendDefaultJSONContentType(
+		headers,
+		body,
+		contentTypeDeclared,
+	)
 	reportURL := redactReportURL(request.URL, scopedVariables)
 	if request.LiteralValues {
 		reportURL = redactRawQuery(resolvedURL)
@@ -147,10 +157,11 @@ func prepareRequest(request Request, variables map[string]string, limits Limits)
 		URL:                 resolvedURL,
 		ReportURL:           reportURL,
 		Headers:             headers,
-		Body:                []byte(resolvedBody),
+		Body:                body,
 		RequestBodyLimit:    limits.MaxRequestBodyBytes,
 		ResponseBodyLimit:   limits.MaxResponseBodyBytes,
 		ResponseHeaderLimit: limits.MaxResponseHeaderBytes,
+		InsecureSkipVerify:  request.InsecureSkipVerify,
 	}, nil
 }
 

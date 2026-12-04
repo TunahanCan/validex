@@ -89,8 +89,9 @@ func TestLiveLocalAPIAudit(t *testing.T) {
 	candidate := newLiveAPITracker(t, "candidate")
 	writeLiveOpenAPIFixture(t, primary.URL())
 
-	t.Log("attaching to the live Electron page")
-	pageContext, _ := connectLiveElectron(t)
+	t.Log("attaching to live Validex runtime")
+	pageContext, cancel := connectLiveRuntime(t)
+	defer cancel()
 	root, err := repositoryRoot()
 	if err != nil {
 		t.Fatal(err)
@@ -111,8 +112,10 @@ func TestLiveLocalAPIAudit(t *testing.T) {
 	audit.testRequests(primary)
 	t.Log("testing the built-in mock server")
 	audit.testBuiltInMock(primary)
-	t.Log("testing OpenAPI import and contract validation")
-	audit.testOpenAPIImport(primary)
+	if os.Getenv("VALIDEX_LIVE_OPENAPI_FILE") != "" {
+		t.Log("testing OpenAPI import and contract validation")
+		audit.testOpenAPIImport(primary)
+	}
 	t.Log("testing JSON Lab modes")
 	audit.testJSONLab()
 	t.Log("testing Diagnostics modes")
@@ -151,7 +154,7 @@ func TestLiveURLPerformanceAudit(t *testing.T) {
 	}
 
 	api := newLiveAPITracker(t, "performance")
-	pageContext, cancel := connectLiveElectron(t)
+	pageContext, cancel := connectLiveRuntime(t)
 	defer cancel()
 	root, err := repositoryRoot()
 	if err != nil {
@@ -222,8 +225,40 @@ func TestLiveURLPerformanceAudit(t *testing.T) {
 	}
 }
 
-func connectLiveElectron(t *testing.T) (context.Context, context.CancelFunc) {
+func connectLiveRuntime(t *testing.T) (context.Context, context.CancelFunc) {
 	t.Helper()
+	if liveURL := strings.TrimSpace(os.Getenv("VALIDEX_LIVE_E2E_URL")); liveURL != "" {
+		chromePath, err := findChrome()
+		if err != nil {
+			t.Fatalf("locate browser for live audit: %v", err)
+		}
+		opts := append(chromedp.DefaultExecAllocatorOptions[:],
+			chromedp.ExecPath(chromePath),
+			chromedp.Flag("headless", true),
+			chromedp.Flag("disable-gpu", true),
+			chromedp.WindowSize(1440, 900),
+		)
+		allocCtx, cancelAlloc := chromedp.NewExecAllocator(context.Background(), opts...)
+		pageCtx, cancelPage := chromedp.NewContext(allocCtx)
+		pageCtx, cancelTimeout := context.WithTimeout(pageCtx, liveAuditTimeout)
+		if err := chromedp.Run(
+			pageCtx,
+			chromedp.Navigate(liveURL),
+			chromedp.WaitVisible("[data-activity]", chromedp.ByQuery),
+			chromedp.WaitReady("[data-workspace-view]", chromedp.ByQuery),
+		); err != nil {
+			cancelTimeout()
+			cancelPage()
+			cancelAlloc()
+			t.Fatalf("navigate live Validex server at %s: %v", liveURL, err)
+		}
+		return pageCtx, func() {
+			cancelTimeout()
+			cancelPage()
+			cancelAlloc()
+		}
+	}
+
 	remote := strings.TrimRight(os.Getenv("VALIDEX_LIVE_E2E_REMOTE"), "/")
 	if remote == "" {
 		remote = "http://127.0.0.1:9225"

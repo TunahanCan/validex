@@ -36,3 +36,13 @@ Feature: Configure and compare URL performance runs
     Then the earlier samples return without additional network requests
     And the retained performance baseline can be cleared
     And the diagnostics workspace has no uncaught frontend error
+
+  @load-engine @thresholds @telemetry
+  Scenario: Run a versioned local load plan and inspect generator telemetry
+    When I run the local scenario load engine
+    Then the native load engine receives the full plan and returns its report
+    And offered load, wire requests, phase timings, and thresholds are visible
+    And an unmatched threshold scope exposes its failure reason
+    When I export the protected local load report
+    Then the JSON and HTML load reports contain no request secrets
+    And the diagnostics workspace has no uncaught frontend error

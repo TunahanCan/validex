@@ -12,7 +12,12 @@ const chooseFileAppleScript = `
 on run argv
 	set promptText to item 1 of argv
 	try
-		set selectedFile to choose file with prompt promptText
+		if (count of argv) > 1 then
+			set allowedTypes to items 2 thru (count of argv) of argv
+			set selectedFile to choose file with prompt promptText of type allowedTypes
+		else
+			set selectedFile to choose file with prompt promptText
+		end if
 		return POSIX path of selectedFile
 	on error number -128
 		return ""
@@ -34,12 +39,12 @@ end run
 `
 
 func openSystemFile(ctx context.Context, options fileDialogOptions) (string, error) {
+	arguments := []string{"-e", chooseFileAppleScript, options.Title}
+	arguments = append(arguments, normalizedFileDialogExtensions(options.Extensions)...)
 	path, err := runFileDialogCommand(ctx, exec.CommandContext(
 		ctx,
 		"osascript",
-		"-e",
-		chooseFileAppleScript,
-		options.Title,
+		arguments...,
 	))
 	if err != nil {
 		if errors.Is(ctx.Err(), context.Canceled) {

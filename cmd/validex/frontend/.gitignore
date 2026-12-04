@@ -1,7 +1,5 @@
 dist/*
 !dist/.gitkeep
-.dev-dist/
-.typescript-build/
 coverage/
 *.local
 *.tsbuildinfo

@@ -3,9 +3,12 @@ import {
   localStorageStateStorage,
 } from "../core/store.js";
 import type {
+  DensityPreference,
+  EnvironmentSummary,
   HTTPMethod,
   ImportSpecResult,
   ImportedEndpoint,
+  KeyValue,
   RequestTab,
   ResponsePlacement,
   ThemePreference,
@@ -19,7 +22,8 @@ import {
 import { responseSizeDefault } from "../features/requests/model/responseLayout.js";
 
 export const workspaceStorageKey = "validex:workspace:validex-workspace";
-export const workspaceStorageVersion = 9;
+export const workspaceStorageVersion = 10;
+const maxRequestHistoryEntries = 100;
 
 const previousResponseSizeDefault = 36;
 
@@ -147,6 +151,8 @@ function persistedTab(tab: RequestTab): RequestTab {
     : "body";
   const persisted: RequestTab = {
     ...tab,
+    insecureSkipVerify:
+      tab.insecureSkipVerify === true ? true : undefined,
     running: false,
     error: false,
     response: undefined,
@@ -221,6 +227,7 @@ export interface SavedRequestLink {
   id: string;
   collectionId: string;
   literalValues?: boolean;
+  insecureSkipVerify?: boolean;
   name: string;
   method: HTTPMethod;
   url: string;
@@ -228,10 +235,165 @@ export interface SavedRequestLink {
   body: string;
 }
 
+export type SidebarSection = "requests" | "environments" | "history" | "apis";
+
+export interface CustomEnvironment {
+  id: string;
+  name: string;
+  variables: Record<string, string>;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface RequestHistoryEntry {
+  id: string;
+  timestamp: string;
+  name: string;
+  method: HTTPMethod;
+  url: string;
+  resolvedUrl?: string;
+  headers: KeyValue[];
+  body: string;
+  insecureSkipVerify?: boolean;
+  literalValues?: boolean;
+  environmentId?: string;
+  environmentName?: string;
+  statusCode?: number;
+  statusText?: string;
+  durationMs?: number;
+  sizeBytes?: number;
+  errorMessage?: string;
+}
+
+function sanitizeStringRecord(value: unknown): Record<string, string> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  const result: Record<string, string> = {};
+  for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+    const trimmed = key.trim();
+    if (!trimmed) continue;
+    result[trimmed] = typeof entry === "string" ? entry : String(entry ?? "");
+  }
+  return result;
+}
+
+function persistedCustomEnvironments(value: unknown): CustomEnvironment[] {
+  if (!Array.isArray(value)) return [];
+  const now = new Date().toISOString();
+  const seen = new Set<string>();
+  const environments: CustomEnvironment[] = [];
+  for (const item of value) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const candidate = item as Partial<CustomEnvironment>;
+    const id = typeof candidate.id === "string" ? candidate.id.trim() : "";
+    const name =
+      typeof candidate.name === "string" ? candidate.name.trim() : "";
+    if (!id || !name || seen.has(id)) continue;
+    seen.add(id);
+    environments.push({
+      id,
+      name,
+      variables: sanitizeStringRecord(candidate.variables),
+      createdAt:
+        typeof candidate.createdAt === "string" ? candidate.createdAt : now,
+      updatedAt:
+        typeof candidate.updatedAt === "string" ? candidate.updatedAt : now,
+    });
+  }
+  return environments;
+}
+
+function persistedHistoryHeaders(headers: unknown): KeyValue[] {
+  if (!Array.isArray(headers)) return [];
+  return headers
+    .filter(
+      (header): header is KeyValue =>
+        typeof header === "object" &&
+        header !== null &&
+        typeof (header as Partial<KeyValue>).key === "string",
+    )
+    .map((header) => {
+      if (!isSecretKey(header.key) || isSafeSecretReference(header.value)) {
+        return { ...header };
+      }
+      return { ...header, enabled: false, value: "" };
+    });
+}
+
+function persistedRequestHistory(value: unknown): RequestHistoryEntry[] {
+  if (!Array.isArray(value)) return [];
+  const entries: RequestHistoryEntry[] = [];
+  for (const item of value) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const candidate = item as Partial<RequestHistoryEntry>;
+    if (
+      typeof candidate.id !== "string" ||
+      typeof candidate.url !== "string" ||
+      typeof candidate.method !== "string"
+    ) {
+      continue;
+    }
+    entries.push({
+      id: candidate.id,
+      timestamp:
+        typeof candidate.timestamp === "string"
+          ? candidate.timestamp
+          : new Date().toISOString(),
+      name:
+        typeof candidate.name === "string" && candidate.name.trim()
+          ? candidate.name
+          : candidate.url,
+      method: candidate.method,
+      url: candidate.url,
+      resolvedUrl:
+        typeof candidate.resolvedUrl === "string"
+          ? candidate.resolvedUrl
+          : undefined,
+      headers: persistedHistoryHeaders(candidate.headers),
+      body: typeof candidate.body === "string" ? candidate.body : "",
+      insecureSkipVerify:
+        candidate.insecureSkipVerify === true ? true : undefined,
+      literalValues: candidate.literalValues === true ? true : undefined,
+      environmentId:
+        typeof candidate.environmentId === "string"
+          ? candidate.environmentId
+          : undefined,
+      environmentName:
+        typeof candidate.environmentName === "string"
+          ? candidate.environmentName
+          : undefined,
+      statusCode:
+        typeof candidate.statusCode === "number"
+          ? candidate.statusCode
+          : undefined,
+      statusText:
+        typeof candidate.statusText === "string"
+          ? candidate.statusText
+          : undefined,
+      durationMs:
+        typeof candidate.durationMs === "number"
+          ? candidate.durationMs
+          : undefined,
+      sizeBytes:
+        typeof candidate.sizeBytes === "number"
+          ? candidate.sizeBytes
+          : undefined,
+      errorMessage:
+        typeof candidate.errorMessage === "string"
+          ? candidate.errorMessage
+          : undefined,
+    });
+    if (entries.length >= maxRequestHistoryEntries) break;
+  }
+  return entries;
+}
+
 export interface WorkspaceState {
   workspaceID: string;
   activeEnvironmentID: string;
   environmentVariables: Record<string, Record<string, string>>;
+  customEnvironments: CustomEnvironment[];
+  globalVariables: Record<string, string>;
+  requestHistory: RequestHistoryEntry[];
   tabs: RequestTab[];
   activeTabID: string;
   recentlyClosed: RequestTab[];
@@ -243,8 +405,9 @@ export interface WorkspaceState {
   responsePlacement: ResponsePlacement;
   activeView: WorkspaceView;
   theme: ThemePreference;
+  density: DensityPreference;
   commandPaletteOpen: boolean;
-  sidebarSection: "requests" | "apis";
+  sidebarSection: SidebarSection;
   latestImportedSpec?: ImportedSpecWorkspace;
   setEnvironment: (id: string) => void;
   setEnvironmentVariable: (
@@ -253,6 +416,32 @@ export interface WorkspaceState {
     value: string,
   ) => void;
   removeEnvironmentVariable: (environmentID: string, key: string) => void;
+  createEnvironment: (
+    name: string,
+    variables?: Record<string, string>,
+  ) => CustomEnvironment;
+  renameEnvironment: (id: string, name: string) => void;
+  duplicateEnvironment: (
+    sourceID: string,
+    copyName: string,
+    bootstrapEnvironments?: readonly EnvironmentSummary[],
+  ) => CustomEnvironment | undefined;
+  deleteEnvironment: (id: string) => void;
+  importEnvironments: (payload: {
+    environments: Array<{ name: string; variables: Record<string, string> }>;
+    globals: Record<string, string>;
+  }) => { environments: CustomEnvironment[]; globalsCount: number };
+  setGlobalVariable: (key: string, value: string) => void;
+  removeGlobalVariable: (key: string) => void;
+  clearGlobalVariables: () => void;
+  recordRequestHistory: (
+    entry: Omit<RequestHistoryEntry, "id" | "timestamp"> & {
+      id?: string;
+      timestamp?: string;
+    },
+  ) => void;
+  deleteRequestHistoryEntry: (id: string) => void;
+  clearRequestHistory: () => void;
   setActiveTab: (id: string) => void;
   openTab: (tab?: Partial<RequestTab>) => void;
   closeTab: (id: string, force?: boolean) => boolean;
@@ -273,6 +462,7 @@ export interface WorkspaceState {
   setActiveView: (view: WorkspaceView) => void;
   resetLayout: () => void;
   setTheme: (theme: ThemePreference) => void;
+  setDensity: (density: DensityPreference) => void;
   setCommandPaletteOpen: (open: boolean) => void;
   setSidebarSection: (section: WorkspaceState["sidebarSection"]) => void;
   setImportedSpec: (result: ImportSpecResult) => void;
@@ -288,6 +478,9 @@ export function createPersistedWorkspaceState(state: WorkspaceState) {
     environmentVariables: withoutSecretVariables(
       state.environmentVariables,
     ),
+    customEnvironments: persistedCustomEnvironments(state.customEnvironments),
+    globalVariables: sanitizeStringRecord(state.globalVariables),
+    requestHistory: persistedRequestHistory(state.requestHistory),
     tabs,
     activeTabID: persistedActiveTabID(state.activeTabID, tabs),
     recentlyClosed,
@@ -299,6 +492,7 @@ export function createPersistedWorkspaceState(state: WorkspaceState) {
     responsePlacement: state.responsePlacement,
     activeView: state.activeView,
     theme: state.theme,
+    density: state.density,
   };
 }
 
@@ -323,6 +517,7 @@ function reconcileTabWithSavedRequests(
         url: tab.url,
         body: tab.body,
         literalValues: tab.literalValues,
+        insecureSkipVerify: tab.insecureSkipVerify,
       }
     : {
         name: link.name,
@@ -330,6 +525,7 @@ function reconcileTabWithSavedRequests(
         url: link.url,
         body: link.body,
         literalValues: link.literalValues,
+        insecureSkipVerify: link.insecureSkipVerify,
       };
   const headersChanged =
     !tab.dirty &&
@@ -340,6 +536,8 @@ function reconcileTabWithSavedRequests(
       tab.url !== link.url ||
       tab.body !== link.body ||
       Boolean(tab.literalValues) !== Boolean(link.literalValues) ||
+      Boolean(tab.insecureSkipVerify) !==
+        Boolean(link.insecureSkipVerify) ||
       headersChanged);
   if (
     tab.collectionId === link.collectionId &&
@@ -348,6 +546,8 @@ function reconcileTabWithSavedRequests(
     tab.url === linkedFields.url &&
     tab.body === linkedFields.body &&
     Boolean(tab.literalValues) === Boolean(linkedFields.literalValues) &&
+    Boolean(tab.insecureSkipVerify) ===
+      Boolean(linkedFields.insecureSkipVerify) &&
     !headersChanged
   ) {
     return tab;
@@ -397,6 +597,9 @@ export const workspaceStore = createPersistedStore<WorkspaceState>(
       workspaceID: "validex-workspace",
       activeEnvironmentID: "none",
       environmentVariables: {},
+      customEnvironments: [],
+      globalVariables: {},
+      requestHistory: [],
       tabs: [],
       activeTabID: "",
       recentlyClosed: [],
@@ -408,27 +611,79 @@ export const workspaceStore = createPersistedStore<WorkspaceState>(
       responsePlacement: "horizontal",
       activeView: "requests",
       theme: "system",
+      density: "compact",
       commandPaletteOpen: false,
       sidebarSection: "requests",
       latestImportedSpec: undefined,
       setEnvironment: (id) => set({ activeEnvironmentID: id }),
       setEnvironmentVariable: (environmentID, key, value) =>
-        set((state) => ({
-          environmentVariables: {
-            ...state.environmentVariables,
-            [environmentID]: {
-              ...(state.environmentVariables[environmentID] ?? {}),
-              [key]: value,
-            },
-          },
-          tabs: state.tabs.map((tab) => ({
+        set((state) => {
+          const trimmedKey = key.trim();
+          if (!trimmedKey) return state;
+          const isCustom = state.customEnvironments.some(
+            (env) => env.id === environmentID,
+          );
+          const now = new Date().toISOString();
+          const tabs = state.tabs.map((tab) => ({
             ...tab,
             error: false,
             userError: undefined,
-          })),
-        })),
+          }));
+          if (isCustom) {
+            return {
+              customEnvironments: state.customEnvironments.map((env) =>
+                env.id === environmentID
+                  ? {
+                      ...env,
+                      variables: { ...env.variables, [trimmedKey]: value },
+                      updatedAt: now,
+                    }
+                  : env,
+              ),
+              tabs,
+            };
+          }
+          return {
+            environmentVariables: {
+              ...state.environmentVariables,
+              [environmentID]: {
+                ...(state.environmentVariables[environmentID] ?? {}),
+                [trimmedKey]: value,
+              },
+            },
+            tabs,
+          };
+        }),
       removeEnvironmentVariable: (environmentID, key) =>
         set((state) => {
+          const isCustom = state.customEnvironments.some(
+            (env) => env.id === environmentID,
+          );
+          const tabs = state.tabs.map((tab) => ({
+            ...tab,
+            error: false,
+            userError: undefined,
+          }));
+          if (isCustom) {
+            const now = new Date().toISOString();
+            const customEnvironments = state.customEnvironments.map((env) => {
+              if (env.id !== environmentID) return env;
+              const nextVars = { ...env.variables };
+              delete nextVars[key];
+              return { ...env, variables: nextVars, updatedAt: now };
+            });
+            const environmentVariables = { ...state.environmentVariables };
+            if (environmentVariables[environmentID]) {
+              const current = { ...environmentVariables[environmentID] };
+              delete current[key];
+              if (Object.keys(current).length > 0) {
+                environmentVariables[environmentID] = current;
+              } else {
+                delete environmentVariables[environmentID];
+              }
+            }
+            return { customEnvironments, environmentVariables, tabs };
+          }
           const current = {
             ...(state.environmentVariables[environmentID] ?? {}),
           };
@@ -441,6 +696,115 @@ export const workspaceStore = createPersistedStore<WorkspaceState>(
           }
           return {
             environmentVariables,
+            tabs,
+          };
+        }),
+      createEnvironment: (name, variables = {}) => {
+        const now = new Date().toISOString();
+        const trimmedName = name.trim() || "Environment";
+        const created: CustomEnvironment = {
+          id: `env-${crypto.randomUUID()}`,
+          name: trimmedName,
+          variables: sanitizeStringRecord(variables),
+          createdAt: now,
+          updatedAt: now,
+        };
+        set((state) => ({
+          customEnvironments: [...state.customEnvironments, created],
+          activeEnvironmentID: created.id,
+        }));
+        return created;
+      },
+      renameEnvironment: (id, name) =>
+        set((state) => {
+          const trimmed = name.trim();
+          if (!trimmed) return state;
+          const now = new Date().toISOString();
+          return {
+            customEnvironments: state.customEnvironments.map((env) =>
+              env.id === id ? { ...env, name: trimmed, updatedAt: now } : env,
+            ),
+          };
+        }),
+      duplicateEnvironment: (sourceID, copyName, bootstrapEnvironments = []) => {
+        const state = get();
+        const customSource = state.customEnvironments.find(
+          (env) => env.id === sourceID,
+        );
+        const builtInSource = bootstrapEnvironments.find(
+          (env) => env.id === sourceID,
+        );
+        if (!customSource && !builtInSource) return undefined;
+        const mergedVariables: Record<string, string> = {
+          ...(builtInSource?.variables ?? {}),
+          ...(customSource?.variables ?? {}),
+          ...(state.environmentVariables[sourceID] ?? {}),
+        };
+        const now = new Date().toISOString();
+        const created: CustomEnvironment = {
+          id: `env-${crypto.randomUUID()}`,
+          name: copyName.trim() || `${customSource?.name ?? builtInSource?.name ?? "Environment"} (Copy)`,
+          variables: sanitizeStringRecord(mergedVariables),
+          createdAt: now,
+          updatedAt: now,
+        };
+        set((current) => ({
+          customEnvironments: [...current.customEnvironments, created],
+          activeEnvironmentID: created.id,
+        }));
+        return created;
+      },
+      deleteEnvironment: (id) =>
+        set((state) => {
+          const customEnvironments = state.customEnvironments.filter(
+            (env) => env.id !== id,
+          );
+          const environmentVariables = { ...state.environmentVariables };
+          delete environmentVariables[id];
+          return {
+            customEnvironments,
+            environmentVariables,
+            activeEnvironmentID:
+              state.activeEnvironmentID === id
+                ? "none"
+                : state.activeEnvironmentID,
+          };
+        }),
+      importEnvironments: (payload) => {
+        const now = new Date().toISOString();
+        const created: CustomEnvironment[] = payload.environments.map(
+          (entry) => ({
+            id: `env-${crypto.randomUUID()}`,
+            name: entry.name.trim() || "Imported Environment",
+            variables: sanitizeStringRecord(entry.variables),
+            createdAt: now,
+            updatedAt: now,
+          }),
+        );
+        const importedGlobals = sanitizeStringRecord(payload.globals);
+        const globalsCount = Object.keys(importedGlobals).length;
+        set((state) => ({
+          customEnvironments: [...state.customEnvironments, ...created],
+          globalVariables: { ...state.globalVariables, ...importedGlobals },
+          activeEnvironmentID:
+            created[0]?.id ?? state.activeEnvironmentID,
+          tabs: state.tabs.map((tab) => ({
+            ...tab,
+            error: false,
+            userError: undefined,
+          })),
+        }));
+        return { environments: created, globalsCount };
+      },
+      setGlobalVariable: (key, value) =>
+        set((state) => {
+          const trimmedKey = key.trim();
+          if (!trimmedKey) return state;
+          return {
+            globalVariables: {
+              ...state.globalVariables,
+              [trimmedKey]: value,
+            },
             tabs: state.tabs.map((tab) => ({
               ...tab,
               error: false,
@@ -448,6 +812,50 @@ export const workspaceStore = createPersistedStore<WorkspaceState>(
             })),
           };
         }),
+      removeGlobalVariable: (key) =>
+        set((state) => {
+          const globalVariables = { ...state.globalVariables };
+          delete globalVariables[key];
+          return {
+            globalVariables,
+            tabs: state.tabs.map((tab) => ({
+              ...tab,
+              error: false,
+              userError: undefined,
+            })),
+          };
+        }),
+      clearGlobalVariables: () =>
+        set((state) => ({
+          globalVariables: {},
+          tabs: state.tabs.map((tab) => ({
+            ...tab,
+            error: false,
+            userError: undefined,
+          })),
+        })),
+      recordRequestHistory: (entry) =>
+        set((state) => {
+          const next: RequestHistoryEntry = {
+            ...entry,
+            id: entry.id ?? `hist-${crypto.randomUUID()}`,
+            timestamp: entry.timestamp ?? new Date().toISOString(),
+            headers: entry.headers.map((header) => ({ ...header })),
+          };
+          return {
+            requestHistory: [next, ...state.requestHistory].slice(
+              0,
+              maxRequestHistoryEntries,
+            ),
+          };
+        }),
+      deleteRequestHistoryEntry: (id) =>
+        set((state) => ({
+          requestHistory: state.requestHistory.filter(
+            (entry) => entry.id !== id,
+          ),
+        })),
+      clearRequestHistory: () => set({ requestHistory: [] }),
       setActiveTab: (id) => set({ activeTabID: id, activeView: "requests" }),
       openTab: (tab = {}) =>
         set((state) => {
@@ -571,6 +979,8 @@ export const workspaceStore = createPersistedStore<WorkspaceState>(
             savedRequestId: undefined,
             collectionId: undefined,
             name,
+            headers: tab.headers.map((header) => ({ ...header })),
+            dirty: true,
             running: false,
             error: false,
             userError: undefined,
@@ -619,6 +1029,10 @@ export const workspaceStore = createPersistedStore<WorkspaceState>(
           responsePlacement: "horizontal",
         }),
       setTheme: (theme) => set({ theme }),
+      setDensity: (density) =>
+        set({
+          density: density === "comfortable" ? "comfortable" : "compact",
+        }),
       setCommandPaletteOpen: (commandPaletteOpen) =>
         set({ commandPaletteOpen }),
       setSidebarSection: (sidebarSection) => set({ sidebarSection }),
@@ -689,6 +1103,9 @@ export function migratePersistedWorkspaceState(
     environmentVariables: withoutSecretVariables(
       state.environmentVariables ?? {},
     ),
+    customEnvironments: persistedCustomEnvironments(state.customEnvironments),
+    globalVariables: sanitizeStringRecord(state.globalVariables),
+    requestHistory: persistedRequestHistory(state.requestHistory),
     tabs,
     activeTabID: resetToWelcome
       ? ""
@@ -713,6 +1130,8 @@ export function migratePersistedWorkspaceState(
           state.responsePlacement === "horizontal"
         ? state.responsePlacement
         : "horizontal",
+    density:
+      state.density === "comfortable" ? "comfortable" : "compact",
     sidebarSection: "requests",
     latestImportedSpec: undefined,
   };

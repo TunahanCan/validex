@@ -7,6 +7,8 @@ import {
   SAVED_REQUEST_NAME_LENGTH_LIMITS,
   bySortOrder,
   createOpenRequestSnapshot,
+  duplicatedLibraryName,
+  normalizeFolderPath,
   normalizedLibraryName,
   type OpenRequestSnapshot,
   type RequestCollection,
@@ -93,6 +95,10 @@ export interface CollectionImportSummary {
 
 export interface CollectionLibraryState extends CollectionLibraryData {
   createCollection: (name: string) => string | undefined;
+  duplicateCollection: (
+    collectionId: string,
+    copySuffix: string,
+  ) => string | undefined;
   importCollections: (
     batch: ImportedCollectionBatch,
   ) => CollectionImportSummary | undefined;
@@ -102,6 +108,10 @@ export interface CollectionLibraryState extends CollectionLibraryData {
   saveRequest: (
     collectionId: string,
     snapshot: SavedRequestSnapshot,
+  ) => string | undefined;
+  duplicateRequest: (
+    requestId: string,
+    copySuffix: string,
   ) => string | undefined;
   upsertRequest: (
     collectionId: string,
@@ -129,6 +139,12 @@ function nextSortOrder(items: readonly { sortOrder: number }[]): number {
   );
 }
 
+function duplicateRequestHeaders(headers: readonly KeyValue[]): KeyValue[] {
+  return headers.map((header) =>
+    persistedHeader({ ...header, id: crypto.randomUUID() }),
+  );
+}
+
 function touchCollections(
   collections: readonly RequestCollection[],
   collectionIds: ReadonlySet<string>,
@@ -148,10 +164,14 @@ function createSavedRequest(
   createdAt: string,
   sortOrder: number,
 ): SavedRequest {
+  const folderPath = normalizeFolderPath(snapshot.folderPath);
   return {
     id,
     collectionId,
+    ...(folderPath ? { folderPath } : {}),
     literalValues: snapshot.literalValues === true ? true : undefined,
+    insecureSkipVerify:
+      snapshot.insecureSkipVerify === true ? true : undefined,
     name: snapshot.name,
     method: snapshot.method,
     url: snapshot.url,
@@ -241,8 +261,10 @@ function preparedImportedRequest(
     if (!header) return undefined;
     headers.push(header);
   }
+  const folderPath = normalizeFolderPath(value.folderPath);
   return {
     name,
+    ...(folderPath ? { folderPath } : {}),
     method: value.method,
     url: value.url,
     headers,
@@ -310,10 +332,14 @@ function uniqueImportedCollectionName(
 }
 
 function persistedRequest(request: SavedRequest): SavedRequest {
+  const folderPath = normalizeFolderPath(request.folderPath);
   return {
     id: request.id,
     collectionId: request.collectionId,
+    ...(folderPath ? { folderPath } : {}),
     literalValues: request.literalValues === true ? true : undefined,
+    insecureSkipVerify:
+      request.insecureSkipVerify === true ? true : undefined,
     name: request.name,
     method: request.method,
     url: request.url,
@@ -439,10 +465,14 @@ function hydratedRequest(
       .map(hydratedHeader)
       .filter((header): header is KeyValue => header !== undefined),
   );
+  const folderPath = normalizeFolderPath(value.folderPath);
   return {
     id: value.id,
     collectionId: value.collectionId,
+    ...(folderPath ? { folderPath } : {}),
     literalValues: value.literalValues === true ? true : undefined,
+    insecureSkipVerify:
+      value.insecureSkipVerify === true ? true : undefined,
     name,
     method: value.method as HTTPMethod,
     url: value.url,
@@ -535,6 +565,51 @@ const baseCollectionLibraryStore = createStore<CollectionLibraryState>(
         }));
         return id;
       },
+      duplicateCollection: (collectionId, copySuffix) => {
+        const state = get();
+        const source = state.collections.find(
+          (collection) => collection.id === collectionId,
+        );
+        if (!source) return undefined;
+        const name = duplicatedLibraryName(
+          source.name,
+          copySuffix,
+          COLLECTION_NAME_LENGTH_LIMITS,
+        );
+        if (!name) return undefined;
+
+        const id = crypto.randomUUID();
+        const duplicatedAt = now();
+        const collection: RequestCollection = {
+          id,
+          name,
+          createdAt: duplicatedAt,
+          updatedAt: duplicatedAt,
+          sortOrder: nextSortOrder(state.collections),
+        };
+        const requests = state.requests
+          .filter((request) => request.collectionId === source.id)
+          .sort(bySortOrder)
+          .map((request, sortOrder) => ({
+            ...request,
+            id: crypto.randomUUID(),
+            collectionId: id,
+            headers: duplicateRequestHeaders(request.headers),
+            createdAt: duplicatedAt,
+            updatedAt: duplicatedAt,
+            sortOrder,
+          }));
+        const expandedCollectionIds = [
+          ...new Set([...state.expandedCollectionIds, id]),
+        ];
+        persistExpandedCollectionIds(expandedCollectionIds);
+        set({
+          collections: [...state.collections, collection],
+          requests: [...state.requests, ...requests],
+          expandedCollectionIds,
+        });
+        return id;
+      },
       importCollections: (batch) => {
         const importedCollections = preparedImportedCollections(batch);
         if (!importedCollections) return undefined;
@@ -598,6 +673,7 @@ const baseCollectionLibraryStore = createStore<CollectionLibraryState>(
                   collectionId,
                   {
                     name: importedRequest.name,
+                    folderPath: importedRequest.folderPath,
                     method: importedRequest.method,
                     url: importedRequest.url,
                     headers,
@@ -723,6 +799,45 @@ const baseCollectionLibraryStore = createStore<CollectionLibraryState>(
         }));
         return id;
       },
+      duplicateRequest: (requestId, copySuffix) => {
+        const state = get();
+        const source = state.requests.find(
+          (request) => request.id === requestId,
+        );
+        if (!source) return undefined;
+        const name = duplicatedLibraryName(
+          source.name,
+          copySuffix,
+          SAVED_REQUEST_NAME_LENGTH_LIMITS,
+        );
+        if (!name) return undefined;
+
+        const duplicatedAt = now();
+        const id = crypto.randomUUID();
+        const request: SavedRequest = {
+          ...source,
+          id,
+          name,
+          headers: duplicateRequestHeaders(source.headers),
+          createdAt: duplicatedAt,
+          updatedAt: duplicatedAt,
+          sortOrder: nextSortOrder(
+            state.requests.filter(
+              (candidate) =>
+                candidate.collectionId === source.collectionId,
+            ),
+          ),
+        };
+        set({
+          requests: [...state.requests, request],
+          collections: touchCollections(
+            state.collections,
+            new Set([source.collectionId]),
+            duplicatedAt,
+          ),
+        });
+        return id;
+      },
       upsertRequest: (collectionId, snapshot, requestId) => {
         const state = get();
         const targetCollection = state.collections.find(
@@ -754,6 +869,8 @@ const baseCollectionLibraryStore = createStore<CollectionLibraryState>(
           collectionId,
           literalValues:
             snapshot.literalValues === true ? true : undefined,
+          insecureSkipVerify:
+            snapshot.insecureSkipVerify === true ? true : undefined,
           name,
           method: snapshot.method,
           url: snapshot.url,

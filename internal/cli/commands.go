@@ -13,6 +13,7 @@ const (
 	commandRun     commandName = "run"
 	commandInspect commandName = "inspect"
 	commandLint    commandName = "lint"
+	commandPerf    commandName = "perf"
 )
 
 type commandHandler func(
@@ -134,7 +135,7 @@ func (catalog commandCatalog) usage() string {
 		usage.WriteByte('\n')
 	}
 	usage.WriteString(
-		"\nUse --file - to read a collection or OpenAPI document from standard input.\n",
+		"\nUse --file - to read a collection, OpenAPI document, or performance plan from standard input.\n",
 	)
 	return usage.String()
 }
@@ -165,5 +166,10 @@ var cliCommands = mustCommandCatalog(
 		name:     commandLint,
 		synopsis: "validex-cli lint --file openapi.yaml [--json] [--strict]",
 		execute:  executeLint,
+	},
+	commandDefinition{
+		name:     commandPerf,
+		synopsis: "validex-cli perf <validate|run|fmt|explain> --file performance-plan.yaml",
+		execute:  executePerf,
 	},
 )

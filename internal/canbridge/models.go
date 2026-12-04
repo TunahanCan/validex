@@ -12,16 +12,17 @@ type KeyValue struct {
 }
 
 type RequestInput struct {
-	ID            string            `json:"id"`
-	Name          string            `json:"name"`
-	Method        string            `json:"method"`
-	URL           string            `json:"url"`
-	Headers       []KeyValue        `json:"headers"`
-	Body          string            `json:"body"`
-	Variables     map[string]string `json:"variables"`
-	LiteralValues bool              `json:"literalValues"`
-	TimeoutMS     int               `json:"timeoutMs"`
-	SaveHistory   bool              `json:"saveHistory"`
+	ID                 string            `json:"id"`
+	Name               string            `json:"name"`
+	Method             string            `json:"method"`
+	URL                string            `json:"url"`
+	Headers            []KeyValue        `json:"headers"`
+	Body               string            `json:"body"`
+	Variables          map[string]string `json:"variables"`
+	LiteralValues      bool              `json:"literalValues"`
+	TimeoutMS          int               `json:"timeoutMs"`
+	SaveHistory        bool              `json:"saveHistory"`
+	InsecureSkipVerify bool              `json:"insecureSkipVerify"`
 }
 
 type TimelinePhase struct {
@@ -194,6 +195,7 @@ type BootstrapData struct {
 	AppVersion      string               `json:"appVersion"`
 	WorkspaceID     string               `json:"workspaceId"`
 	WorkspaceName   string               `json:"workspaceName"`
+	Portable        bool                 `json:"portable,omitempty"`
 	Environments    []EnvironmentSummary `json:"environments"`
 	Collections     []CollectionNode     `json:"collections"`
 	History         []HistoryEntry       `json:"history"`

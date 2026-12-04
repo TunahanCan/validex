@@ -1,8 +1,7 @@
 import type { Disposable } from "../../core/dom.js";
 import type { WorkspaceView } from "../../lib/types.js";
 
-// Internal controllers may retain activity without being navigation destinations.
-type WorkspaceActivityOwner = WorkspaceView | "protocols" | "automation";
+type WorkspaceActivityOwner = WorkspaceView;
 type WorkspaceActivityListener = () => void;
 
 export interface WorkspaceActivityLease extends Disposable {

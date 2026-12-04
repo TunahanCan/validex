@@ -1,7 +1,6 @@
 package canbridge
 
 import (
-	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -10,12 +9,15 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync/atomic"
+	"sync"
 	"testing"
 	"time"
 
 	"validex/internal/core"
+	"validex/internal/diagnostics"
+	"validex/internal/mcpclient"
 	"validex/internal/protocols"
+	"validex/internal/webhookcatcher"
 
 	"github.com/getkin/kin-openapi/openapi3"
 )
@@ -411,384 +413,48 @@ func TestDuplicateToolOperationIDDoesNotReplaceRunningOperation(t *testing.T) {
 	}
 }
 
-func TestInspectActuatorMapsHealthMappingsMetricsAndBaselineDelta(t *testing.T) {
+func TestVerifyJWTBridgeMapsInvalidInputAndCancellation(t *testing.T) {
 	t.Parallel()
+	bridge := NewBridge()
+	invalid := bridge.VerifyJWT(JWTVerificationInput{
+		OperationID: "jwt-invalid", Token: "not-a-token", TimeoutMS: 1_000,
+	})
+	if invalid.Error == nil || invalid.Error.MessageKey != "backend.error.diagnostics.jwt.verify.invalidInput" || invalid.Findings == nil {
+		t.Fatalf("invalid JWT bridge result = %#v", invalid)
+	}
 
-	var liveThreads atomic.Int64
-	liveThreads.Store(10)
-	server := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
-		if request.Header.Get("Authorization") != "Bearer actuator-test" {
-			http.Error(response, "missing authorization", http.StatusUnauthorized)
-			return
-		}
-		response.Header().Set("Content-Type", "application/json")
-		switch request.URL.Path {
-		case "/actuator/health":
-			_, _ = io.WriteString(response, `{
-				"status":"UP",
-				"groups":["readiness"],
-				"components":{
-					"db":{"status":"UP","details":{"active":2}},
-					"redis":{"status":"UP"}
-				}
-			}`)
-		case "/actuator/mappings":
-			_, _ = io.WriteString(response, `{"contexts":{"application":{"mappings":{"dispatcherServlets":{}}}}}`)
-		case "/actuator/metrics/jvm.threads.live":
-			_ = json.NewEncoder(response).Encode(map[string]any{
-				"name":        "jvm.threads.live",
-				"description": "The current number of live threads",
-				"baseUnit":    "threads",
-				"measurements": []map[string]any{{
-					"statistic": "VALUE",
-					"value":     liveThreads.Load(),
-				}},
-				"availableTags": []map[string]any{{"tag": "state", "values": []string{"live"}}},
-			})
-		default:
-			http.NotFound(response, request)
-		}
+	started := make(chan struct{})
+	var startedOnce sync.Once
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, request *http.Request) {
+		startedOnce.Do(func() { close(started) })
+		<-request.Context().Done()
 	}))
 	t.Cleanup(server.Close)
-
-	bridge := NewBridge()
-	before := bridge.InspectActuator(ActuatorInspectInput{
-		BaseURL:         server.URL + "/actuator",
-		Headers:         map[string]string{"Authorization": "Bearer actuator-test"},
-		TimeoutMS:       2_000,
-		MetricNames:     []string{"jvm.threads.live"},
-		IncludeMappings: true,
-	})
-	if before.Error != nil {
-		t.Fatalf("first InspectActuator() error = %#v", before.Error)
-	}
-	if before.Health == nil || before.Health.Status != "UP" ||
-		len(before.Health.Components) != 2 || len(before.Health.Groups) != 1 {
-		t.Fatalf("unexpected health mapping: %#v", before.Health)
-	}
-	if before.Mappings == nil || len(before.Mappings.Contexts) != 1 {
-		t.Fatalf("unexpected mappings result: %#v", before.Mappings)
-	}
-	metric := before.Metrics.Metrics["jvm.threads.live"]
-	if metric.Name != "jvm.threads.live" || metric.BaseUnit != "threads" ||
-		metric.Measurements["VALUE"] != 10 || len(metric.AvailableTags) != 1 ||
-		before.Metrics.CapturedAt == "" {
-		t.Fatalf("unexpected metric snapshot: %#v", before.Metrics)
-	}
-
-	liveThreads.Store(15)
-	after := bridge.InspectActuator(ActuatorInspectInput{
-		BaseURL:     server.URL + "/actuator",
-		Headers:     map[string]string{"Authorization": "Bearer actuator-test"},
-		TimeoutMS:   2_000,
-		MetricNames: []string{"jvm.threads.live"},
-		Before:      &before.Metrics,
-	})
-	if after.Error != nil {
-		t.Fatalf("second InspectActuator() error = %#v", after.Error)
-	}
-	if len(after.Deltas) != 1 {
-		t.Fatalf("metric deltas = %#v, want one", after.Deltas)
-	}
-	delta := after.Deltas[0]
-	if delta.Metric != "jvm.threads.live" || delta.Statistic != "VALUE" ||
-		delta.Before == nil || *delta.Before != 10 ||
-		delta.After == nil || *delta.After != 15 ||
-		delta.Delta == nil || *delta.Delta != 5 ||
-		delta.PercentChange == nil || *delta.PercentChange != 50 {
-		t.Fatalf("unexpected bridge metric delta: %#v", delta)
-	}
-}
-
-func TestBridgeErrorResultsKeepRequiredCollectionsNonNull(t *testing.T) {
-	t.Parallel()
-
-	bridge := NewBridge()
-	tests := []struct {
-		name      string
-		result    any
-		fragments []string
-	}{
-		{
-			name:   "OpenAPI import",
-			result: bridge.ImportOpenAPI(),
-			fragments: []string{
-				`"endpoints":[]`,
-			},
-		},
-		{
-			name:   "contract validation",
-			result: bridge.ValidateOpenAPIResponse(ContractCheckInput{}),
-			fragments: []string{
-				`"findings":[]`,
-			},
-		},
-		{
-			name: "Actuator inspection",
-			result: bridge.InspectActuator(ActuatorInspectInput{
-				BaseURL:   "not-an-http-url",
-				TimeoutMS: 1_000,
-			}),
-			fragments: []string{
-				`"metrics":{"capturedAt":"","metrics":{}}`,
-				`"deltas":[]`,
-			},
-		},
-		{
-			name:   "thread dump",
-			result: bridge.AnalyzeThreadDump(ThreadDumpInput{}),
-			fragments: []string{
-				`"stateCounts":{}`,
-			},
-		},
-		{
-			name:   "coverage",
-			result: bridge.AnalyzeEndpointCoverage(CoverageInput{}),
-			fragments: []string{
-				`"endpoints":[]`,
-			},
-		},
-	}
-
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			payload, err := json.Marshal(test.result)
-			if err != nil {
-				t.Fatalf("json.Marshal() error = %v", err)
-			}
-			for _, fragment := range test.fragments {
-				if !bytes.Contains(payload, []byte(fragment)) {
-					t.Fatalf("JSON = %s, want fragment %s", payload, fragment)
-				}
-			}
+	resultChannel := make(chan JWTVerificationResult, 1)
+	go func() {
+		resultChannel <- bridge.VerifyJWT(JWTVerificationInput{
+			OperationID: "jwt-cancel", Token: "eyJhbGciOiJSUzI1NiJ9.e30.AA",
+			JWKSURL: server.URL, TimeoutMS: 10_000,
 		})
+	}()
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("JWT JWKS request did not start")
 	}
-}
-
-func TestCompareEnvironmentsMapsLocalTestAndStagingDifferences(t *testing.T) {
-	t.Parallel()
-
-	newEnvironment := func(release string, status int) *httptest.Server {
-		return httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
-			if request.URL.Path != "/api/orders" || request.URL.Query().Get("limit") != "1" {
-				http.NotFound(response, request)
-				return
-			}
-			response.Header().Set("Content-Type", "application/json")
-			response.Header().Set("X-Release", release)
-			response.WriteHeader(status)
-			_, _ = fmt.Fprintf(response, `{"release":%q,"orders":[1]}`, release)
-		}))
+	if !bridge.CancelToolOperation("jwt-cancel") {
+		t.Fatal("CancelToolOperation() = false, want true")
 	}
-	local := newEnvironment("local", http.StatusOK)
-	testServer := newEnvironment("test", http.StatusOK)
-	staging := newEnvironment("staging", http.StatusAccepted)
-	t.Cleanup(local.Close)
-	t.Cleanup(testServer.Close)
-	t.Cleanup(staging.Close)
-
-	result := NewBridge().CompareEnvironments(EnvironmentCompareInput{
-		Method: http.MethodGet,
-		Path:   "/api/orders?limit=1",
-		Targets: []EnvironmentTarget{
-			{Name: "local", BaseURL: local.URL},
-			{Name: "test", BaseURL: testServer.URL},
-			{Name: "staging", BaseURL: staging.URL},
-		},
-		TimeoutMS: 2_000,
-	})
-	if result.Error != nil {
-		t.Fatalf("CompareEnvironments() error = %#v", result.Error)
-	}
-	if result.Method != http.MethodGet || result.Path != "/api/orders?limit=1" ||
-		len(result.Responses) != 3 || len(result.Comparisons) != 2 {
-		t.Fatalf("unexpected comparison result: %#v", result)
-	}
-	for index, name := range []string{"local", "test", "staging"} {
-		if result.Responses[index].Name != name || result.Responses[index].URL == "" ||
-			result.Responses[index].ContentType != "application/json" ||
-			result.Responses[index].DurationMS < 0 || result.Responses[index].Error != "" {
-			t.Fatalf("unexpected response[%d]: %#v", index, result.Responses[index])
+	select {
+	case result := <-resultChannel:
+		if result.Error == nil || result.Error.MessageKey != "backend.error.diagnostics.jwt.verify.canceled" || result.Findings == nil {
+			t.Fatalf("canceled JWT bridge result = %#v", result)
 		}
-	}
-	testDiff := result.Comparisons[0]
-	if testDiff.Baseline != "local" || testDiff.Candidate != "test" ||
-		!testDiff.StatusMatch || testDiff.BodyEqual || testDiff.BodyMode != "json" ||
-		len(testDiff.JSONDifferences) != 1 || testDiff.JSONDifferences[0].Path != "$.release" {
-		t.Fatalf("unexpected local/test diff: %#v", testDiff)
-	}
-	stagingDiff := result.Comparisons[1]
-	if stagingDiff.Baseline != "local" || stagingDiff.Candidate != "staging" ||
-		stagingDiff.StatusMatch || stagingDiff.BaselineStatus != http.StatusOK ||
-		stagingDiff.CandidateStatus != http.StatusAccepted ||
-		stagingDiff.BodyEqual || stagingDiff.BodyMode != "json" ||
-		len(stagingDiff.JSONDifferences) != 1 ||
-		len(stagingDiff.HeaderDifferences) != 1 || stagingDiff.HeaderDifferences[0] != "x-release" {
-		t.Fatalf("unexpected local/staging diff: %#v", stagingDiff)
+	case <-time.After(time.Second):
+		t.Fatal("JWT verification did not stop after cancellation")
 	}
 }
 
-func TestTextDiagnosticsAndCoverageBridgeMappings(t *testing.T) {
-	t.Parallel()
-
-	bridge := NewBridge()
-	threadDump := `"worker-1" #1
-   java.lang.Thread.State: BLOCKED (on object monitor)
-        at com.example.Worker.run(Worker.java:10)
-        - waiting to lock <0x1> (a java.lang.Object)
-
-"worker-2" #2
-   java.lang.Thread.State: WAITING (parking)
-        at com.example.Worker.run(Worker.java:20)
-        - parking to wait for <0x2>
-
-Found one Java-level deadlock:
-"worker-1":
-  which is held by "worker-2"
-`
-	threads := bridge.AnalyzeThreadDump(ThreadDumpInput{Text: threadDump})
-	if threads.Error != nil {
-		t.Fatalf("AnalyzeThreadDump() error = %#v", threads.Error)
-	}
-	if threads.ThreadCount != 2 || threads.StateCounts["BLOCKED"] != 1 ||
-		threads.StateCounts["WAITING"] != 1 || !threads.DeadlockDetected ||
-		len(threads.DeadlockClues) == 0 || len(threads.BlockedThreads) != 2 ||
-		len(threads.RepeatedStacks) != 1 || threads.RepeatedStacks[0].Count != 2 {
-		t.Fatalf("unexpected thread dump mapping: %#v", threads)
-	}
-
-	logs := bridge.SearchTraceLog(LogSearchInput{
-		Text: "INFO request started traceId=TRACE-42\n" +
-			"INFO unrelated\n" +
-			"ERROR request failed correlationId=trace-42",
-		Query: "trace-42",
-	})
-	if logs.Error != nil {
-		t.Fatalf("SearchTraceLog() error = %#v", logs.Error)
-	}
-	if logs.Query != "trace-42" || logs.ScannedLines != 3 || logs.Truncated ||
-		len(logs.Matches) != 2 || logs.Matches[0].LineNumber != 1 ||
-		logs.Matches[1].LineNumber != 3 {
-		t.Fatalf("unexpected log search mapping: %#v", logs)
-	}
-
-	coverage := bridge.AnalyzeEndpointCoverage(CoverageInput{
-		Known: []KnownEndpoint{
-			{Method: http.MethodGet, Path: "/orders/{id}"},
-			{Method: http.MethodPost, Path: "/orders"},
-		},
-		Observed: []ObservedCall{
-			{Method: http.MethodGet, Path: "/orders/42?expand=true", Count: 2},
-			{Method: http.MethodDelete, Path: "/orders/42", Count: 1},
-		},
-	})
-	if coverage.Error != nil {
-		t.Fatalf("AnalyzeEndpointCoverage() error = %#v", coverage.Error)
-	}
-	if coverage.TotalKnown != 2 || coverage.Covered != 1 || coverage.CoveragePercent != 50 ||
-		len(coverage.Endpoints) != 2 || len(coverage.UnknownObserved) != 1 ||
-		coverage.UnknownObserved[0].Method != http.MethodDelete ||
-		coverage.UnknownObserved[0].Count != 1 {
-		t.Fatalf("unexpected coverage mapping: %#v", coverage)
-	}
-	var template EndpointCoverage
-	for _, endpoint := range coverage.Endpoints {
-		if endpoint.Path == "/orders/{id}" {
-			template = endpoint
-		}
-	}
-	if template.HitCount != 2 || len(template.ObservedPaths) != 1 ||
-		template.ObservedPaths[0] != "/orders/42" {
-		t.Fatalf("unexpected template coverage: %#v", template)
-	}
-}
-
-func TestCoverageUsesImportedSpecsAndSuccessfulRequestsFromCurrentSession(t *testing.T) {
-	t.Parallel()
-
-	server := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
-		if request.URL.Path != "/orders/42" {
-			http.NotFound(response, request)
-			return
-		}
-		response.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(response, `{"id":42}`)
-	}))
-	t.Cleanup(server.Close)
-
-	bridge := NewBridge()
-	bridge.specs["orders"] = []core.Endpoint{
-		{Method: http.MethodGet, Path: "/orders/{id}"},
-		{Method: http.MethodPost, Path: "/orders"},
-	}
-	sent := bridge.SendRequest(RequestInput{
-		ID: "coverage-request", Method: http.MethodGet,
-		URL: server.URL + "/orders/42", TimeoutMS: 2_000,
-	})
-	if sent.Error != nil {
-		t.Fatalf("SendRequest() error = %#v", sent.Error)
-	}
-
-	coverage := bridge.AnalyzeEndpointCoverage(CoverageInput{})
-	if coverage.Error != nil {
-		t.Fatalf("AnalyzeEndpointCoverage() error = %#v", coverage.Error)
-	}
-	if coverage.TotalKnown != 2 || coverage.Covered != 1 ||
-		coverage.CoveragePercent != 50 {
-		t.Fatalf("unexpected recorded coverage: %#v", coverage)
-	}
-}
-
-func TestOpenAPISpecCacheEvictsOldestAndCoverageUsesLatestSpec(t *testing.T) {
-	bridge := NewBridge()
-	for index := 0; index <= maxCachedOpenAPISpecs; index++ {
-		specID := fmt.Sprintf("spec-%02d", index)
-		bridge.cacheOpenAPISpec(specID, []core.Endpoint{{
-			Method: http.MethodGet,
-			Path:   fmt.Sprintf("/spec/%d", index),
-		}})
-	}
-	if len(bridge.specs) != maxCachedOpenAPISpecs {
-		t.Fatalf("cached specs = %d, want %d", len(bridge.specs), maxCachedOpenAPISpecs)
-	}
-	if _, exists := bridge.specs["spec-00"]; exists {
-		t.Fatal("oldest cached spec was not evicted")
-	}
-	if got := bridge.specOrder[0]; got != "spec-01" {
-		t.Fatalf("oldest retained spec = %q, want spec-01", got)
-	}
-	known, _ := bridge.recordedCoverageInput()
-	if len(known) != 1 || known[0].Path != fmt.Sprintf("/spec/%d", maxCachedOpenAPISpecs) {
-		t.Fatalf("recorded coverage known endpoints = %#v, want latest spec only", known)
-	}
-}
-
-func TestObservedCoverageUsesBoundedRingAndCanBeReset(t *testing.T) {
-	bridge := NewBridge()
-	for index := 0; index <= maxObservedCoverageEntries; index++ {
-		bridge.recordObservedCall(http.MethodGet, fmt.Sprintf("/orders/%d", index))
-	}
-	if len(bridge.observed) != maxObservedCoverageEntries ||
-		len(bridge.observedOrder) != maxObservedCoverageEntries {
-		t.Fatalf(
-			"observed coverage sizes = map:%d order:%d, want %d",
-			len(bridge.observed),
-			len(bridge.observedOrder),
-			maxObservedCoverageEntries,
-		)
-	}
-	if _, exists := bridge.observed[http.MethodGet+"\x00/orders/0"]; exists {
-		t.Fatal("oldest observed coverage entry was not evicted")
-	}
-	newestKey := fmt.Sprintf("%s\x00/orders/%d", http.MethodGet, maxObservedCoverageEntries)
-	if bridge.observed[newestKey] != 1 {
-		t.Fatal("newest observed coverage entry is missing")
-	}
-	bridge.ResetEndpointCoverage()
-	if len(bridge.observed) != 0 || len(bridge.observedOrder) != 0 || bridge.observedNext != 0 {
-		t.Fatalf("coverage reset did not clear state: %#v", bridge.observed)
-	}
-}
 
 func TestValidateOpenAPIResponseExplainsMissingJSONSchema(t *testing.T) {
 	bridge := NewBridge()
@@ -909,5 +575,59 @@ func TestValidateOpenAPIResponseMapsFindingTruncation(t *testing.T) {
 	if !result.Available || result.OK || !result.Truncated ||
 		len(result.Findings) != 1000 {
 		t.Fatalf("bounded contract result = %#v", result)
+	}
+}
+
+func TestMCPWebhookCryptoAndSafeAIBridgeMethods(t *testing.T) {
+	bridge := NewBridge()
+	defer Shutdown(bridge)(context.Background())
+
+	mcpErr := bridge.InspectMCP(mcpclient.InspectRequest{
+		ServerTarget: mcpclient.ServerTarget{Transport: mcpclient.TransportHTTP, URL: "ftp://bad"},
+	})
+	if mcpErr.OK || mcpErr.Error == "" {
+		t.Fatalf("expected MCP validation error, got %+v", mcpErr)
+	}
+
+	whStart := bridge.StartWebhookCatcher(WebhookStartInput{Port: 0})
+	if !whStart.Running || whStart.Port == 0 {
+		t.Fatalf("StartWebhookCatcher failed: %+v", whStart)
+	}
+	sample := bridge.SendSampleWebhook(WebhookSampleInput{Provider: "github", Secret: "whsec_bridge"})
+	if !sample.OK || sample.Event == nil {
+		t.Fatalf("SendSampleWebhook failed: %+v", sample)
+	}
+	sig := sample.Event.Headers["X-Hub-Signature-256"][0]
+	verified := bridge.VerifyWebhookHMAC(webhookcatcher.VerifyHMACInput{
+		Payload:   sample.Event.Body,
+		Secret:    "whsec_bridge",
+		Signature: sig,
+	})
+	if !verified.Valid {
+		t.Fatalf("VerifyWebhookHMAC failed: %+v", verified)
+	}
+	stopped := bridge.StopWebhookCatcher()
+	if stopped.Running {
+		t.Fatalf("expected stopped catcher, got %+v", stopped)
+	}
+
+	cryptoRes := bridge.ComputeCrypto(diagnostics.CryptoInput{
+		Operation: "hmac-sha256",
+		Input:     "hello",
+		Secret:    "secret",
+	})
+	if !cryptoRes.OK || len(cryptoRes.Hex) != 64 {
+		t.Fatalf("ComputeCrypto failed: %+v", cryptoRes)
+	}
+
+	bundle := bridge.BuildSafeAIBundle(diagnostics.SafeAIBundleInput{
+		RawText:     "Authorization: Bearer tok_1234567890\nemail=dev@corp.test",
+		MaskTokens:  true,
+		MaskSecrets: true,
+		MaskPII:     true,
+		Locale:      "tr",
+	})
+	if !bundle.OK || bundle.TotalMasked < 2 || strings.Contains(bundle.RedactedText, "tok_1234567890") {
+		t.Fatalf("BuildSafeAIBundle failed: %+v", bundle)
 	}
 }

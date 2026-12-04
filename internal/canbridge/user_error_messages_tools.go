@@ -264,6 +264,10 @@ var (
 		MessageKeyPrefix: "backend.error.diagnostics.environments.compare",
 		Title:            "Ortam karşılaştırması tamamlanamadı",
 	}
+	userErrorDiagnosticsJWTVerify = diagnosticUserErrorContext{
+		MessageKeyPrefix: "backend.error.diagnostics.jwt.verify",
+		Title:            "JWT doğrulaması tamamlanamadı",
+	}
 	userErrorDiagnosticsThreadDumpAnalyze = diagnosticUserErrorContext{
 		MessageKeyPrefix: "backend.error.diagnostics.threadDump.analyze",
 		Title:            "Thread dump analiz edilemedi",

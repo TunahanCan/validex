@@ -31,18 +31,18 @@ func TestCommandCatalogValidatesExtensionDescriptors(t *testing.T) {
 		{
 			name: "invalid token",
 			definitions: []commandDefinition{{
-				name: "not reachable",
+				name:     "not reachable",
 				synopsis: "validex-cli invalid",
-				execute: handler,
+				execute:  handler,
 			}},
 			want: "invalid name",
 		},
 		{
 			name: "reserved alias",
 			definitions: []commandDefinition{{
-				name: "help",
+				name:     "help",
 				synopsis: "validex-cli help",
-				execute: handler,
+				execute:  handler,
 			}},
 			want: "reserved help alias",
 		},
@@ -86,7 +86,12 @@ func TestCommandCatalogBuildsDeterministicRootUsage(t *testing.T) {
 	runIndex := strings.Index(usage, "validex-cli run")
 	inspectIndex := strings.Index(usage, "validex-cli inspect")
 	lintIndex := strings.Index(usage, "validex-cli lint")
-	if runIndex < 0 || inspectIndex <= runIndex || lintIndex <= inspectIndex {
+	perfIndex := strings.Index(usage, "validex-cli perf")
+	if runIndex < 0 || inspectIndex <= runIndex || lintIndex <= inspectIndex ||
+		perfIndex <= lintIndex {
 		t.Fatalf("unexpected command usage order:\n%s", usage)
+	}
+	if !strings.Contains(usage, "performance plan from standard input") {
+		t.Fatalf("root usage omits performance-plan stdin support:\n%s", usage)
 	}
 }

@@ -50,6 +50,14 @@ import {
   localizeUserError,
   userErrorTechnicalDetails,
 } from "../../lib/userErrors.js";
+import { localizedBootstrapEnvironmentName } from "../../lib/bootstrap.js";
+import {
+  allWorkspaceEnvironments,
+  environmentVariablesForEntry,
+  parseEnvironmentTransfer,
+  serializeEnvironmentBundle,
+  serializePostmanEnvironment,
+} from "../../lib/environments.js";
 import {
   collectionLibraryStore,
 } from "../../stores/collectionLibrary.js";
@@ -60,7 +68,12 @@ import {
   subscribeCollectionLibraryPersistence,
   waitForCollectionLibraryPersistence,
 } from "../../stores/collectionLibraryStorage.js";
-import { workspaceStore } from "../../stores/workspace.js";
+import {
+  workspaceStore,
+  type SidebarSection,
+} from "../../stores/workspace.js";
+import { environmentsPanelMarkup } from "./sidebarEnvironments.js";
+import { historyPanelMarkup } from "./sidebarHistory.js";
 import {
   isVirtualListNavigationKey,
   virtualNavigationTarget,
@@ -71,8 +84,6 @@ import { matchesSidebarSearch } from "./sidebarSearch.js";
 
 const treeRowHeight = 33;
 const apiOverscan = 10;
-
-type SidebarSection = "requests" | "apis";
 
 interface APINode {
   id: string;
@@ -90,9 +101,19 @@ type LibraryTreeNode =
       requestCount: number;
     }
   | {
+      kind: "folder";
+      id: string;
+      collectionId: string;
+      name: string;
+      depth: number;
+      requestCount: number;
+      expanded: boolean;
+    }
+  | {
       kind: "request";
       id: string;
       request: SavedRequest;
+      depth: number;
     };
 
 type LibraryEditTarget =
@@ -119,10 +140,92 @@ function methodBadge(method: HTTPMethod): TrustedHTMLFragment {
   `;
 }
 
+function buildFolderTreeNodes(
+  collectionId: string,
+  requests: readonly SavedRequest[],
+  collapsedFolderKeys: ReadonlySet<string>,
+  forceExpand: boolean,
+): LibraryTreeNode[] {
+  interface FolderBucket {
+    key: string;
+    name: string;
+    depth: number;
+    folders: FolderBucket[];
+    folderIndex: Map<string, FolderBucket>;
+    requests: SavedRequest[];
+    totalRequests: number;
+  }
+
+  const root: FolderBucket = {
+    key: collectionId,
+    name: "",
+    depth: 0,
+    folders: [],
+    folderIndex: new Map(),
+    requests: [],
+    totalRequests: 0,
+  };
+
+  for (const request of requests) {
+    let cursor = root;
+    const path = request.folderPath ?? [];
+    for (let i = 0; i < path.length; i += 1) {
+      const seg = path[i];
+      let next = cursor.folderIndex.get(seg);
+      if (!next) {
+        next = {
+          key: `${cursor.key}/${seg}`,
+          name: seg,
+          depth: i,
+          folders: [],
+          folderIndex: new Map(),
+          requests: [],
+          totalRequests: 0,
+        };
+        cursor.folderIndex.set(seg, next);
+        cursor.folders.push(next);
+      }
+      next.totalRequests += 1;
+      cursor = next;
+    }
+    cursor.requests.push(request);
+  }
+
+  const output: LibraryTreeNode[] = [];
+  const emit = (bucket: FolderBucket, requestDepth: number) => {
+    for (const req of bucket.requests) {
+      output.push({
+        kind: "request",
+        id: req.id,
+        request: req,
+        depth: requestDepth,
+      });
+    }
+    for (const folder of bucket.folders) {
+      const expanded = forceExpand || !collapsedFolderKeys.has(folder.key);
+      output.push({
+        kind: "folder",
+        id: folder.key,
+        collectionId,
+        name: folder.name,
+        depth: folder.depth,
+        requestCount: folder.totalRequests,
+        expanded,
+      });
+      if (expanded) {
+        emit(folder, folder.depth + 1);
+      }
+    }
+  };
+  emit(root, 0);
+  return output;
+}
+
 function visibleLibraryNodes(
   collections: readonly RequestCollection[],
   requests: readonly SavedRequest[],
   expandedCollectionIDs: readonly string[],
+  collapsedFolderKeys: ReadonlySet<string>,
   query: string,
 ): LibraryTreeNode[] {
   const locale = getLocale();
@@ -147,7 +250,7 @@ function visibleLibraryNodes(
       const matchingRequests = hasQuery
         ? collectionRequests.filter((request) =>
             matchesSidebarSearch(
-              [request.name, request.method, request.url],
+              [request.name, request.method, request.url, ...(request.folderPath ?? [])],
               query,
               locale,
             ),
@@ -174,11 +277,14 @@ function visibleLibraryNodes(
           collection,
           requestCount: collectionRequests.length,
         },
-        ...displayedRequests.map((request) => ({
-          kind: "request" as const,
-          id: request.id,
-          request,
-        })),
+        ...(displayedRequests.length > 0
+          ? buildFolderTreeNodes(
+              collection.id,
+              displayedRequests,
+              collapsedFolderKeys,
+              hasQuery,
+            )
+          : []),
       ];
     },
   );
@@ -191,18 +297,26 @@ export function mountSidebar(
   root: HTMLElement,
   bootstrap: BootstrapData,
 ): Disposable {
-  void bootstrap;
   const lifecycle = new Lifecycle();
   let disposed = false;
   let rendering = false;
   let query = "";
   let collectionScrollTop = 0;
   let apiScrollTop = 0;
+  let envScrollTop = 0;
+  let historyScrollTop = 0;
   let apiViewportHeight = 0;
   let activeMenu: OpenOverlay | undefined;
   let activeDialog: DialogHandle | undefined;
   let collectionImportInFlight = false;
   const collectionExportsInFlight = new Set<string>();
+  const collapsedFolderKeys = new Set<string>();
+  const expandedEnvIds = new Set<string>();
+  const revealedEnvSecrets = new Set<string>();
+  let globalsExpanded = true;
+  let creatingEnv = false;
+  let historySearch = "";
+  let historyMethodFilter = "ALL";
   let apiResizeObserver: ResizeObserver | undefined;
   let renderedAPIList: HTMLElement | undefined;
   let renderedAPIRange: VirtualWindowRange | undefined;
@@ -285,6 +399,7 @@ export function mountSidebar(
             id,
             collectionId,
             literalValues,
+            insecureSkipVerify,
             name,
             method,
             url,
@@ -294,6 +409,7 @@ export function mountSidebar(
             id,
             collectionId,
             literalValues,
+            insecureSkipVerify,
             name,
             method,
             url,
@@ -612,6 +728,37 @@ export function mountSidebar(
           </div>
         `;
       }
+      if (node.kind === "folder") {
+        return html`
+          <div
+            class="library-tree-row"
+            style="transform: translateY(${index * treeRowHeight}px)"
+            data-library-kind="folder"
+            data-folder-key="${node.id}"
+          >
+            <button
+              type="button"
+              class="tree-row folder-row"
+              style="padding-left: ${18 + node.depth * 14}px"
+              data-action="toggle-folder"
+              data-folder-key="${node.id}"
+              data-focus="library:folder:${node.id}"
+              data-state="${node.expanded ? "expanded" : "collapsed"}"
+              aria-expanded="${node.expanded ? "true" : "false"}"
+              title="${node.name}"
+            >
+              ${icon(
+                "chevron-right",
+                13,
+                `tree-chevron${node.expanded ? " expanded" : ""}`,
+              )}
+              ${icon(node.expanded ? "folder-open" : "folder", 14)}
+              <span class="tree-label">${node.name}</span>
+              <span class="collection-count">${node.requestCount}</span>
+            </button>
+          </div>
+        `;
+      }
       const active = activeTab?.savedRequestId === node.request.id;
       return html`
         <div
@@ -623,7 +770,8 @@ export function mountSidebar(
           <button
             type="button"
             class="tree-row saved-request-row${active ? " active" : ""}"
-            title="${node.request.url}"
+            ${node.depth > 0 ? html`style="padding-left: ${26 + node.depth * 14}px"` : ""}
+            title="${node.request.url || node.request.name}"
             data-action="open-saved-request"
             data-library-kind="request"
             data-library-item-id="${node.request.id}"
@@ -670,6 +818,7 @@ export function mountSidebar(
       library.collections,
       library.requests,
       library.expandedCollectionIds,
+      collapsedFolderKeys,
       query,
     );
     const isReadOnly = readOnly();
@@ -908,6 +1057,11 @@ export function mountSidebar(
     const activeSection = workspace.sidebarSection;
     const endpointCount =
       workspace.latestImportedSpec?.endpoints.length ?? 0;
+    const environmentCount = allWorkspaceEnvironments(
+      bootstrap,
+      workspace,
+    ).filter((env) => env.id !== "none").length;
+    const historyCount = (workspace.requestHistory ?? []).length;
     return html`
       <aside class="sidebar" aria-label="${t("sidebar.navigation")}">
         <nav class="sidebar-sections" aria-label="${t("sidebar.sections")}">
@@ -924,9 +1078,45 @@ export function mountSidebar(
               : "inactive"}"
             aria-current="${activeSection === "requests" ? "page" : "false"}"
           >
-            ${icon("folder", 15)}
+            ${icon("folder", 14)}
             <span>${t("sidebar.requests")}</span>
             <span class="section-count">${library.requests.length}</span>
+          </button>
+          <button
+            type="button"
+            class="sidebar-section${activeSection === "environments"
+              ? " active"
+              : ""}"
+            data-action="select-section"
+            data-section="environments"
+            data-focus="section:environments"
+            data-state="${activeSection === "environments"
+              ? "active"
+              : "inactive"}"
+            aria-current="${activeSection === "environments"
+              ? "page"
+              : "false"}"
+          >
+            ${icon("globe", 14)}
+            <span>${t("sidebar.environments")}</span>
+            <span class="section-count">${environmentCount}</span>
+          </button>
+          <button
+            type="button"
+            class="sidebar-section${activeSection === "history"
+              ? " active"
+              : ""}"
+            data-action="select-section"
+            data-section="history"
+            data-focus="section:history"
+            data-state="${activeSection === "history"
+              ? "active"
+              : "inactive"}"
+            aria-current="${activeSection === "history" ? "page" : "false"}"
+          >
+            ${icon("history", 14)}
+            <span>${t("sidebar.history")}</span>
+            <span class="section-count">${historyCount}</span>
           </button>
           <button
             type="button"
@@ -941,7 +1131,7 @@ export function mountSidebar(
               : "inactive"}"
             aria-current="${activeSection === "apis" ? "page" : "false"}"
           >
-            ${icon("protocols", 15)}
+            ${icon("protocols", 14)}
             <span>${t("sidebar.apis")}</span>
             <span class="section-count">${endpointCount}</span>
           </button>
@@ -953,7 +1143,19 @@ export function mountSidebar(
                 ? collectionPanelMarkup()
                 : loadingMarkup()}
             `
-          : apiBrowserMarkup()}
+          : activeSection === "environments"
+            ? environmentsPanelMarkup(bootstrap, workspace, {
+                expandedEnvIds,
+                globalsExpanded,
+                creatingEnv,
+                revealedSecrets: revealedEnvSecrets,
+              })
+            : activeSection === "history"
+              ? historyPanelMarkup(workspace.requestHistory ?? [], {
+                  search: historySearch,
+                  methodFilter: historyMethodFilter,
+                })
+              : apiBrowserMarkup()}
       </aside>
     `;
   };
@@ -990,6 +1192,10 @@ export function mountSidebar(
     } else if (currentScroll?.dataset.scrollKind === "apis") {
       apiScrollTop = currentScroll.scrollTop;
       apiViewportHeight = currentScroll.clientHeight;
+    } else if (currentScroll?.dataset.scrollKind === "environments") {
+      envScrollTop = currentScroll.scrollTop;
+    } else if (currentScroll?.dataset.scrollKind === "history") {
+      historyScrollTop = currentScroll.scrollTop;
     }
     const focused =
       document.activeElement instanceof HTMLElement &&
@@ -1016,7 +1222,11 @@ export function mountSidebar(
         nextScroll.scrollTop =
           activeSection === "requests"
             ? collectionScrollTop
-            : apiScrollTop;
+            : activeSection === "environments"
+              ? envScrollTop
+              : activeSection === "history"
+                ? historyScrollTop
+                : apiScrollTop;
       }
       observeAPIScroll();
       if (focusKey) {
@@ -1052,6 +1262,22 @@ export function mountSidebar(
     activeMenu?.dispose();
     activeMenu = openMenu(options);
     return activeMenu;
+  };
+
+  const focusLibraryItemAfterRender = (
+    kind: "collection" | "request",
+    id: string,
+  ): void => {
+    const focusKey = `library:${kind}:${id}`;
+    window.requestAnimationFrame(() => {
+      if (disposed) return;
+      const target = [
+        ...root.querySelectorAll<HTMLElement>("[data-focus]"),
+      ].find((element) => element.dataset.focus === focusKey);
+      (target ??
+        root.querySelector<HTMLElement>('[data-focus="section:requests"]'))
+        ?.focus({ preventScroll: true });
+    });
   };
 
   const trackDialog = (
@@ -1691,6 +1917,22 @@ export function mountSidebar(
             void exportCollection(collection.id);
           },
         },
+        {
+          label: t("sidebar.duplicate"),
+          icon: "copy",
+          disabled: readOnly(),
+          action: () => {
+            const duplicateID = collectionLibraryStore
+              .getState()
+              .duplicateCollection(
+                collection.id,
+                t("sidebar.copySuffix"),
+              );
+            if (duplicateID) {
+              focusLibraryItemAfterRender("collection", collection.id);
+            }
+          },
+        },
         { kind: "separator" },
         {
           label: t("sidebar.delete"),
@@ -1753,6 +1995,22 @@ export function mountSidebar(
               },
             ]
           : []),
+        {
+          label: t("sidebar.duplicate"),
+          icon: "copy",
+          disabled: readOnly(),
+          action: () => {
+            const duplicateID = collectionLibraryStore
+              .getState()
+              .duplicateRequest(
+                request.id,
+                t("sidebar.copySuffix"),
+              );
+            if (duplicateID) {
+              focusLibraryItemAfterRender("request", request.id);
+            }
+          },
+        },
         { kind: "separator" as const },
         {
           label: t("sidebar.delete"),
@@ -1805,17 +2063,271 @@ export function mountSidebar(
     void collectionLibraryStore.persist.rehydrate();
   };
 
-  lifecycle.listen(root, "input", (event) => {
-    const input = event.target;
-    if (
-      !(input instanceof HTMLInputElement) ||
-      !input.hasAttribute("data-sidebar-search")
-    ) {
+  const downloadJSONFile = (filename: string, content: string): void => {
+    const blob = new Blob([content], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
+  const triggerImportEnvironments = (): void => {
+    const input = document.createElement("input");
+    input.type = "file";
+    input.accept = ".json,application/json";
+    input.addEventListener("change", () => {
+      const file = input.files?.[0];
+      if (!file) return;
+      void file.text().then((raw) => {
+        if (disposed) return;
+        const parsed = parseEnvironmentTransfer(raw);
+        if (!parsed) {
+          notify(t("sidebar.env.importFailed"), FEEDBACK_TONE.ERROR);
+          return;
+        }
+        const imported = workspaceStore.getState().importEnvironments(parsed);
+        for (const env of imported.environments) {
+          expandedEnvIds.add(env.id);
+        }
+        if (imported.globalsCount > 0) {
+          globalsExpanded = true;
+        }
+        notify(
+          t("sidebar.env.imported", {
+            count: imported.environments.length,
+            globals: imported.globalsCount,
+          }),
+          FEEDBACK_TONE.SUCCESS,
+        );
+      });
+    });
+    input.click();
+  };
+
+  const openRenameEnvironmentDialog = (
+    envID: string,
+    trigger: HTMLElement,
+  ): void => {
+    const env = workspaceStore
+      .getState()
+      .customEnvironments.find((candidate) => candidate.id === envID);
+    if (!env) return;
+    activeDialog?.dispose();
+    activeDialog = presentDialog({
+      title: t("sidebar.env.renameTitle"),
+      restoreFocus: trigger,
+      body: html`
+        <form class="dialog-form" data-env-rename-form>
+          <label class="field-label">
+            <span>${t("sidebar.env.renameLabel")}</span>
+            <input
+              type="text"
+              name="name"
+              value="${env.name}"
+              required
+              autocomplete="off"
+              spellcheck="false"
+            />
+          </label>
+          <div class="dialog-actions">
+            <button type="button" class="button secondary" data-dialog-close>
+              ${t("sidebar.env.cancel")}
+            </button>
+            <button type="submit" class="button primary">
+              ${t("sidebar.env.save")}
+            </button>
+          </div>
+        </form>
+      `,
+      onMount(dialogRoot, close) {
+        const form = dialogRoot.querySelector<HTMLFormElement>(
+          "[data-env-rename-form]",
+        );
+        const input = form?.querySelector<HTMLInputElement>('input[name="name"]');
+        input?.focus();
+        input?.select();
+        form?.addEventListener("submit", (event) => {
+          event.preventDefault();
+          const nextName = input?.value.trim() ?? "";
+          if (!nextName) return;
+          workspaceStore.getState().renameEnvironment(envID, nextName);
+          notify(
+            t("sidebar.env.renamed", { name: nextName }),
+            FEEDBACK_TONE.SUCCESS,
+          );
+          close();
+        });
+      },
+    });
+  };
+
+  const openDeleteEnvironmentDialog = (
+    envID: string,
+    trigger: HTMLElement,
+  ): void => {
+    const env = workspaceStore
+      .getState()
+      .customEnvironments.find((candidate) => candidate.id === envID);
+    if (!env) return;
+    activeDialog?.dispose();
+    activeDialog = presentDialog({
+      title: t("sidebar.env.deleteConfirmTitle"),
+      restoreFocus: trigger,
+      body: html`
+        <p>${t("sidebar.env.deleteConfirmMessage", { name: env.name })}</p>
+        <div class="dialog-actions">
+          <button type="button" class="button secondary" data-dialog-close>
+            ${t("sidebar.env.cancel")}
+          </button>
+          <button type="button" class="button danger" data-confirm-delete-env>
+            ${t("sidebar.env.confirmDelete")}
+          </button>
+        </div>
+      `,
+      onMount(dialogRoot, close) {
+        dialogRoot
+          .querySelector<HTMLButtonElement>("[data-confirm-delete-env]")
+          ?.addEventListener("click", () => {
+            workspaceStore.getState().deleteEnvironment(envID);
+            expandedEnvIds.delete(envID);
+            notify(
+              t("sidebar.env.deleted", { name: env.name }),
+              FEEDBACK_TONE.SUCCESS,
+            );
+            close();
+          });
+      },
+    });
+  };
+
+  const openHistoryEntry = (historyID: string): void => {
+    const entry = workspaceStore
+      .getState()
+      .requestHistory.find((candidate) => candidate.id === historyID);
+    if (!entry) return;
+    applicationCommands.openRequestDraft({
+      name: entry.name || entry.url,
+      method: entry.method,
+      url: entry.url,
+      headers: entry.headers.map((header) => ({
+        ...header,
+        id: header.id || crypto.randomUUID(),
+      })),
+      body: entry.body,
+      insecureSkipVerify: entry.insecureSkipVerify,
+      literalValues: entry.literalValues,
+    });
+  };
+
+  const saveHistoryEntryToCollection = (historyID: string): void => {
+    const entry = workspaceStore
+      .getState()
+      .requestHistory.find((candidate) => candidate.id === historyID);
+    if (!entry) return;
+    const library = collectionLibraryStore.getState();
+    let targetCollection = library.collections[0];
+    if (!targetCollection) {
+      const created = library.createCollection(t("sidebar.history"));
+      if ("error" in created) {
+        notify(created.error.message, FEEDBACK_TONE.ERROR);
+        return;
+      }
+      targetCollection = created.collection;
+    }
+    const saved = library.upsertRequest({
+      collectionId: targetCollection.id,
+      name: entry.name || entry.url || `${entry.method} request`,
+      method: entry.method,
+      url: entry.url,
+      headers: entry.headers,
+      body: entry.body,
+      insecureSkipVerify: entry.insecureSkipVerify,
+      literalValues: entry.literalValues,
+    });
+    if ("error" in saved) {
+      notify(saved.error.message, FEEDBACK_TONE.ERROR);
       return;
     }
-    query = input.value;
-    if (section() === "apis") apiScrollTop = 0;
-    render();
+    notify(
+      t("sidebar.history.savedToCollection", {
+        collection: targetCollection.name,
+      }),
+      FEEDBACK_TONE.SUCCESS,
+    );
+  };
+
+  lifecycle.listen(root, "input", (event) => {
+    const input = event.target;
+    if (!(input instanceof HTMLInputElement)) return;
+    if (input.hasAttribute("data-sidebar-search")) {
+      query = input.value;
+      if (section() === "apis") apiScrollTop = 0;
+      render();
+      return;
+    }
+    if (input.hasAttribute("data-history-search")) {
+      historySearch = input.value;
+      historyScrollTop = 0;
+      render();
+    }
+  });
+
+  lifecycle.listen(root, "change", (event) => {
+    const input = event.target;
+    if (!(input instanceof HTMLInputElement)) return;
+    const scope = input.dataset.envVarEditScope;
+    const key = input.dataset.envVarEditKey;
+    if (!scope || !key) return;
+    if (scope === "__globals__") {
+      workspaceStore.getState().setGlobalVariable(key, input.value);
+    } else {
+      workspaceStore.getState().setEnvironmentVariable(scope, key, input.value);
+    }
+  });
+
+  lifecycle.listen(root, "submit", (event) => {
+    const form = event.target;
+    if (!(form instanceof HTMLFormElement)) return;
+    if (form.hasAttribute("data-env-create-form")) {
+      event.preventDefault();
+      const input = form.querySelector<HTMLInputElement>('input[name="name"]');
+      const name = input?.value.trim() ?? "";
+      if (!name) return;
+      const created = workspaceStore.getState().createEnvironment(name);
+      expandedEnvIds.add(created.id);
+      creatingEnv = false;
+      notify(t("sidebar.env.created", { name: created.name }), FEEDBACK_TONE.SUCCESS);
+      render();
+      return;
+    }
+    const addScope = form.dataset.envAddVarForm;
+    if (addScope) {
+      event.preventDefault();
+      const keyInput = form.querySelector<HTMLInputElement>('input[name="key"]');
+      const valueInput = form.querySelector<HTMLInputElement>('input[name="value"]');
+      const key = keyInput?.value.trim() ?? "";
+      const value = valueInput?.value ?? "";
+      if (!key) {
+        keyInput?.focus();
+        return;
+      }
+      if (addScope === "__globals__") {
+        workspaceStore.getState().setGlobalVariable(key, value);
+      } else {
+        workspaceStore.getState().setEnvironmentVariable(addScope, key, value);
+      }
+      window.requestAnimationFrame(() => {
+        root
+          .querySelector<HTMLInputElement>(
+            `[data-env-add-var-form="${CSS.escape(addScope)}"] input[name="key"]`,
+          )
+          ?.focus({ preventScroll: true });
+      });
+    }
   });
 
   lifecycle.listen(root, "click", (event) => {
@@ -1861,6 +2373,17 @@ export function mountSidebar(
         }
         break;
       }
+      case "toggle-folder": {
+        const folderKey = target.dataset.folderKey;
+        if (!folderKey) return;
+        if (collapsedFolderKeys.has(folderKey)) {
+          collapsedFolderKeys.delete(folderKey);
+        } else {
+          collapsedFolderKeys.add(folderKey);
+        }
+        render();
+        break;
+      }
       case "open-saved-request":
         if (target.dataset.libraryItemId) {
           openSavedRequest(target.dataset.libraryItemId);
@@ -1890,6 +2413,197 @@ export function mountSidebar(
         break;
       case "retry-storage":
         retryStorage();
+        break;
+      case "start-create-env":
+        creatingEnv = true;
+        render();
+        window.requestAnimationFrame(() => {
+          root
+            .querySelector<HTMLInputElement>('[data-focus="env:create-input"]')
+            ?.focus({ preventScroll: true });
+        });
+        break;
+      case "cancel-create-env":
+        creatingEnv = false;
+        render();
+        break;
+      case "env-preset": {
+        const preset = target.dataset.preset;
+        const input = root.querySelector<HTMLInputElement>(
+          '[data-focus="env:create-input"]',
+        );
+        if (preset && input) {
+          input.value = preset;
+          input.focus({ preventScroll: true });
+          input.select();
+        }
+        break;
+      }
+      case "toggle-globals-expand":
+        globalsExpanded = !globalsExpanded;
+        render();
+        break;
+      case "toggle-env-expand": {
+        const envID = target.dataset.envId;
+        if (!envID) return;
+        if (expandedEnvIds.has(envID)) {
+          expandedEnvIds.delete(envID);
+        } else {
+          expandedEnvIds.add(envID);
+        }
+        render();
+        break;
+      }
+      case "activate-env": {
+        const envID = target.dataset.envId;
+        if (!envID) return;
+        workspaceStore.getState().setEnvironment(envID);
+        break;
+      }
+      case "duplicate-env": {
+        const envID = target.dataset.envId;
+        if (!envID) return;
+        const workspace = workspaceStore.getState();
+        const entry = allWorkspaceEnvironments(bootstrap, workspace).find(
+          (candidate) => candidate.id === envID,
+        );
+        if (!entry) return;
+        const sourceName = entry.isCustom
+          ? entry.name
+          : localizedBootstrapEnvironmentName(entry);
+        const copyName = t("sidebar.env.copySuffix", { name: sourceName });
+        const duplicated = workspace.duplicateEnvironment(
+          envID,
+          copyName,
+          bootstrap.environments,
+        );
+        if (duplicated) {
+          expandedEnvIds.add(duplicated.id);
+          notify(
+            t("sidebar.env.duplicated", {
+              name: sourceName,
+              copyName: duplicated.name,
+            }),
+            FEEDBACK_TONE.SUCCESS,
+          );
+          render();
+        }
+        break;
+      }
+      case "rename-env": {
+        const envID = target.dataset.envId;
+        if (envID) openRenameEnvironmentDialog(envID, target);
+        break;
+      }
+      case "delete-env": {
+        const envID = target.dataset.envId;
+        if (envID) openDeleteEnvironmentDialog(envID, target);
+        break;
+      }
+      case "export-single-env": {
+        const envID = target.dataset.envId;
+        if (!envID) return;
+        const workspace = workspaceStore.getState();
+        const entry = allWorkspaceEnvironments(bootstrap, workspace).find(
+          (candidate) => candidate.id === envID,
+        );
+        if (!entry) return;
+        const vars = environmentVariablesForEntry(
+          entry,
+          workspace.environmentVariables,
+        );
+        const safeName = entry.name
+          .toLowerCase()
+          .replace(/[^a-z0-9._-]+/g, "-")
+          .replace(/^-+|-+$/g, "") || "environment";
+        downloadJSONFile(
+          `${safeName}.validex_environment.json`,
+          serializePostmanEnvironment({
+            id: entry.id,
+            name: entry.name,
+            variables: vars,
+          }),
+        );
+        notify(
+          t("sidebar.env.exportedOne", { name: entry.name }),
+          FEEDBACK_TONE.SUCCESS,
+        );
+        break;
+      }
+      case "export-environments": {
+        const workspace = workspaceStore.getState();
+        const entries = allWorkspaceEnvironments(bootstrap, workspace)
+          .filter((entry) => entry.id !== "none")
+          .map((entry) => ({
+            id: entry.id,
+            name: entry.isCustom
+              ? entry.name
+              : localizedBootstrapEnvironmentName(entry),
+            variables: environmentVariablesForEntry(
+              entry,
+              workspace.environmentVariables,
+            ),
+          }));
+        downloadJSONFile(
+          "validex-environments.json",
+          serializeEnvironmentBundle(entries, workspace.globalVariables ?? {}),
+        );
+        notify(t("sidebar.env.exported"), FEEDBACK_TONE.SUCCESS);
+        break;
+      }
+      case "import-environments":
+        triggerImportEnvironments();
+        break;
+      case "toggle-env-secret": {
+        const secretID = target.dataset.secretId;
+        if (!secretID) return;
+        if (revealedEnvSecrets.has(secretID)) {
+          revealedEnvSecrets.delete(secretID);
+        } else {
+          revealedEnvSecrets.add(secretID);
+        }
+        render();
+        break;
+      }
+      case "remove-env-var": {
+        const scope = target.dataset.envVarScope;
+        const key = target.dataset.envVarKey;
+        if (!scope || !key) return;
+        if (scope === "__globals__") {
+          workspaceStore.getState().removeGlobalVariable(key);
+        } else {
+          workspaceStore.getState().removeEnvironmentVariable(scope, key);
+        }
+        break;
+      }
+      case "filter-history-method": {
+        const method = target.dataset.method;
+        if (!method) return;
+        historyMethodFilter = method;
+        historyScrollTop = 0;
+        render();
+        break;
+      }
+      case "open-history-entry": {
+        const historyID = target.dataset.historyId;
+        if (historyID) openHistoryEntry(historyID);
+        break;
+      }
+      case "save-history-entry": {
+        const historyID = target.dataset.historyId;
+        if (historyID) saveHistoryEntryToCollection(historyID);
+        break;
+      }
+      case "delete-history-entry": {
+        const historyID = target.dataset.historyId;
+        if (historyID) {
+          workspaceStore.getState().deleteRequestHistoryEntry(historyID);
+        }
+        break;
+      }
+      case "clear-history":
+        workspaceStore.getState().clearRequestHistory();
+        notify(t("sidebar.history.cleared"), FEEDBACK_TONE.SUCCESS);
         break;
     }
   });
@@ -2025,6 +2739,10 @@ export function mountSidebar(
         apiScrollTop = target.scrollTop;
         apiViewportHeight = target.clientHeight;
         updateAPIRows();
+      } else if (target.dataset.scrollKind === "environments") {
+        envScrollTop = target.scrollTop;
+      } else if (target.dataset.scrollKind === "history") {
+        historyScrollTop = target.scrollTop;
       }
     },
     true,
@@ -2048,7 +2766,12 @@ export function mountSidebar(
         state.sidebarSection !== previous.sidebarSection ||
         state.latestImportedSpec !== previous.latestImportedSpec ||
         state.activeTabID !== previous.activeTabID ||
-        activeSavedRequestID !== previousActiveSavedRequestID
+        activeSavedRequestID !== previousActiveSavedRequestID ||
+        state.activeEnvironmentID !== previous.activeEnvironmentID ||
+        state.customEnvironments !== previous.customEnvironments ||
+        state.environmentVariables !== previous.environmentVariables ||
+        state.globalVariables !== previous.globalVariables ||
+        state.requestHistory !== previous.requestHistory
       ) {
         render();
       }

@@ -46,6 +46,7 @@ import {
   verticalCenterMinWidth,
 } from "./layout.js";
 import { mountSidebar } from "./sidebar.js";
+import { openKeyboardShortcutsDialog } from "./shortcutsDialog.js";
 import { mountStatusBar } from "./statusBar.js";
 import { mountTopBar } from "./topBar.js";
 import type {
@@ -70,6 +71,7 @@ function savedLinks() {
       id,
       collectionId,
       literalValues,
+      insecureSkipVerify,
       name,
       method,
       url,
@@ -79,6 +81,7 @@ function savedLinks() {
       id,
       collectionId,
       literalValues,
+      insecureSkipVerify,
       name,
       method,
       url,
@@ -633,7 +636,7 @@ export function mountAppShell(
         const mount = await toolWorkspaceDefinition(view).load();
         if (disposed) return;
         host.replaceChildren();
-        toolControllers.set(view, mount(host));
+        toolControllers.set(view, mount(host, bootstrap));
       } catch {
         if (disposed) return;
         setHTML(
@@ -817,7 +820,56 @@ export function mountAppShell(
     if (command && event.key.toLowerCase() === "k") {
       event.preventDefault();
       state.setCommandPaletteOpen(true);
-    } else if (command && event.key.toLowerCase() === "n") {
+    } else if (command && !event.shiftKey && !event.altKey && event.key === "/") {
+      event.preventDefault();
+      openKeyboardShortcutsDialog(
+        document.activeElement instanceof HTMLElement
+          ? document.activeElement
+          : undefined,
+      );
+    } else if (command && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "b") {
+      if (state.activeView === "requests") {
+        event.preventDefault();
+        layoutCommands.togglePanel("left");
+      }
+    } else if (command && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "l") {
+      if (state.activeView !== "requests") state.setActiveView("requests");
+      const urlInput = document.querySelector<HTMLInputElement>(
+        ".request-url-input",
+      );
+      if (urlInput) {
+        event.preventDefault();
+        urlInput.focus();
+        urlInput.select();
+      }
+    } else if (command && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "w") {
+      if (state.activeView === "requests" && state.activeTabID) {
+        event.preventDefault();
+        state.closeTab(state.activeTabID);
+      }
+    } else if (
+      command &&
+      !event.shiftKey &&
+      !event.altKey &&
+      /^[1-5]$/.test(event.key)
+    ) {
+      const views: readonly WorkspaceView[] = [
+        "requests",
+        "mock",
+        "json",
+        "diagnostics",
+        "performance",
+      ];
+      const targetView = views[Number(event.key) - 1];
+      if (targetView) {
+        event.preventDefault();
+        state.setActiveView(targetView);
+      }
+    } else if (
+      command &&
+      (event.key.toLowerCase() === "n" ||
+        (!event.shiftKey && event.key.toLowerCase() === "t"))
+    ) {
       event.preventDefault();
       applicationCommands.openRequestDraft({
         name: t("chrome.untitledRequest"),

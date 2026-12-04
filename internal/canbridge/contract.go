@@ -16,12 +16,3 @@ func nonNilMap[K comparable, V any](values map[K]V) map[K]V {
 	}
 	return values
 }
-
-func emptyActuatorInspectResult() ActuatorInspectResult {
-	return ActuatorInspectResult{
-		Metrics: ActuatorMetricSnapshot{
-			Metrics: map[string]ActuatorMetricSample{},
-		},
-		Deltas: []ActuatorMetricDelta{},
-	}
-}

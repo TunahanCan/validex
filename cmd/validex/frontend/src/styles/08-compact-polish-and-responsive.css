@@ -1,0 +1,872 @@
+/* Compact & user-friendly workbench polish */
+
+:root[data-density="compact"] {
+  --workspace-section-gap: 10px;
+}
+
+:root[data-density="comfortable"] {
+  --workspace-section-gap: 16px;
+}
+
+/* Crisp top bar and shell ergonomics (desktop & tablet; mobile keeps 40px+ touch targets) */
+@media (min-width: 601px) {
+  :root[data-density="compact"] [data-topbar] {
+    grid-template-rows: 44px auto;
+  }
+
+  :root[data-density="compact"] [data-topbar] > .topbar {
+    height: 44px;
+  }
+
+  :root[data-density="compact"] .topbar .button,
+  :root[data-density="compact"] .topbar .icon-button,
+  :root[data-density="compact"] .global-search,
+  :root[data-density="compact"] .environment-select {
+    min-height: 30px;
+    height: 30px;
+  }
+
+  :root[data-density="compact"] .brand-mark {
+    width: 24px;
+    height: 24px;
+    flex-basis: 24px;
+    border-radius: 5px;
+  }
+}
+
+/* Status bar portable indicator */
+.statusbar-portable-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border: 1px solid color-mix(in srgb, var(--accent) 34%, var(--border));
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  line-height: 1.4;
+}
+
+/* Method badges: subtle tinted pills for instant scannability */
+.method-badge {
+  padding: 0 5px;
+  font-weight: 750;
+  letter-spacing: 0.03em;
+}
+
+.method-badge.GET,
+.method-badge[data-method="GET"] {
+  background: color-mix(in srgb, var(--method-get) 13%, transparent);
+}
+
+.method-badge.POST,
+.method-badge[data-method="POST"] {
+  background: color-mix(in srgb, var(--method-post) 14%, transparent);
+}
+
+.method-badge.PUT,
+.method-badge[data-method="PUT"] {
+  background: color-mix(in srgb, var(--method-put) 14%, transparent);
+}
+
+.method-badge.PATCH,
+.method-badge[data-method="PATCH"] {
+  background: color-mix(in srgb, var(--method-patch) 14%, transparent);
+}
+
+.method-badge.DELETE,
+.method-badge[data-method="DELETE"] {
+  background: color-mix(in srgb, var(--method-delete) 14%, transparent);
+}
+
+/* Requests welcome screen: balanced 2x2 tool grid (no orphan card or truncation) */
+.welcome-workspace-content {
+  gap: 20px;
+  padding-block: clamp(18px, 3vh, 32px);
+}
+
+.welcome-primary-grid {
+  padding-bottom: 18px;
+}
+
+.welcome-quick-tools {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.welcome-tool {
+  min-height: 60px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface-muted);
+  transition:
+    border-color var(--motion-fast),
+    background var(--motion-fast),
+    transform var(--motion-fast);
+}
+
+.welcome-tool:hover {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border-strong));
+  background: var(--surface);
+  transform: translateY(-1px);
+}
+
+.welcome-tool-copy small {
+  -webkit-line-clamp: 3;
+}
+
+/* Tool pages: tighter vertical rhythm so workspaces stay above the fold */
+:root[data-density="compact"] .tool-page {
+  padding: 12px 16px 14px;
+}
+
+:root[data-density="compact"] .tool-page-header {
+  min-height: 46px;
+  gap: 14px;
+  margin-bottom: 6px;
+}
+
+:root[data-density="compact"] .tool-page-header h1 {
+  font-size: 18px;
+}
+
+:root[data-density="compact"] .tool-tabs {
+  min-height: 32px;
+  margin-bottom: 8px;
+}
+
+:root[data-density="compact"] .tool-tabs button {
+  min-height: 31px;
+  padding-inline: 9px;
+}
+
+:root[data-density="compact"] .tool-card-header {
+  min-height: 40px;
+  padding: 6px 10px;
+}
+
+/* JSON Lab: single-row guidance + palette picker */
+.json-lab-subbar {
+  display: flex;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 14px;
+  margin: 0 2px 8px;
+}
+
+.json-lab-subbar > .tool-mode-guidance {
+  margin: 0;
+}
+
+.json-lab-page .json-lab-subbar > .json-palette-picker {
+  margin: 0;
+}
+
+.json-lab-page .json-palette-option {
+  min-height: 26px;
+  padding: 3px 8px;
+  gap: 6px;
+  font-size: 11px;
+}
+
+/* Mock Server: compact single-row control bar */
+.mock-server-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+  padding: 8px 12px;
+}
+
+.mock-server-port-field {
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+}
+
+.mock-server-port-mode {
+  padding: 2px;
+}
+
+.mock-server-port-mode button {
+  min-height: 26px;
+  padding: 0 10px;
+  font-size: 11px;
+}
+
+/* Diagnostics: fix staggered Spring Error strip alignment */
+
+
+
+
+
+
+
+
+
+
+/* Performance: valid URL header row + compact console so results stay visible */
+.diagnostics-performance-console-header {
+  gap: 12px;
+  padding: 10px 14px 8px;
+}
+
+.diagnostics-performance-url-row {
+  gap: 10px;
+  padding: 0 14px 10px;
+}
+
+.diagnostics-performance-url-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.diagnostics-performance-url-header > label {
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 650;
+}
+
+.diagnostics-performance-from-request {
+  min-height: 24px;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-muted);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 560;
+}
+
+.diagnostics-performance-from-request:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.diagnostics-performance-url-field input {
+  width: 100%;
+  min-width: 0;
+  min-height: 36px;
+  padding: 0 10px;
+}
+
+.diagnostics-performance-primary-action .button {
+  min-width: 120px;
+  min-height: 36px;
+}
+
+.diagnostics-performance-settings {
+  gap: 12px;
+  padding: 8px 14px;
+}
+
+.diagnostics-performance-unit-input {
+  min-height: 30px;
+}
+
+.diagnostics-performance-unit-input input {
+  min-height: 28px;
+}
+
+.performance-profile-bar {
+  padding: 8px 14px;
+  gap: 8px;
+}
+
+.performance-load-settings {
+  margin: 0 14px 10px;
+  padding: 8px 12px 10px;
+}
+
+.performance-config-grid {
+  gap: 8px 10px;
+}
+
+.performance-load-settings input {
+  min-height: 30px;
+  padding: 4px 8px;
+}
+
+.performance-load-settings > p {
+  margin-top: 6px;
+  font-size: 10px;
+}
+
+/* Request tabs & composer compact polish */
+:root[data-density="compact"] .center-workspace > .request-tabs,
+:root[data-density="compact"] .request-tabs {
+  min-height: 34px;
+  flex-basis: 34px;
+}
+
+:root[data-density="compact"] .request-tab {
+  height: 33px;
+}
+
+:root[data-density="compact"] .request-tab-new {
+  width: 34px;
+  height: 33px;
+  flex-basis: 34px;
+}
+
+:root[data-density="compact"] .request-url-row,
+:root[data-density="compact"] .response-horizontal .request-url-row {
+  padding: 6px 8px;
+}
+
+:root[data-density="compact"] .request-target {
+  height: 34px;
+}
+
+:root[data-density="compact"] .request-target > .method-select,
+:root[data-density="compact"] .request-target > .request-url-control,
+:root[data-density="compact"] .request-url-control > .request-url-input {
+  height: 32px;
+}
+
+:root[data-density="compact"] .request-url-row .send-button,
+:root[data-density="compact"] .request-url-row > .button.secondary {
+  min-height: 34px;
+}
+
+/* Tabular numerals for zero-jitter metrics, timings, status codes & sizes */
+.response-status,
+.response-meta,
+.timeline-duration,
+.performance-engine-metrics strong,
+.performance-engine-table-wrap td,
+.diagnostics-performance-unit-input input,
+.statusbar,
+.section-count {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Command palette shortcut hints (Recognition over Recall) */
+.palette-option > .palette-shortcut {
+  margin-left: auto;
+  flex: 0 0 auto;
+  opacity: 0.82;
+}
+
+/* Keyboard shortcuts reference modal */
+.shortcuts-dialog {
+  width: min(580px, calc(100vw - 24px));
+  padding: 0;
+  overflow: hidden;
+}
+
+.shortcuts-dialog-shell {
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  color: var(--text);
+}
+
+.shortcuts-dialog-title {
+  display: grid;
+  gap: 2px;
+}
+
+.shortcuts-dialog-title h2 {
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.shortcuts-dialog-title p {
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.shortcuts-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  padding: 14px 16px 16px;
+}
+
+.shortcuts-group {
+  display: grid;
+  align-content: start;
+  gap: 6px;
+}
+
+.shortcuts-group h3 {
+  color: var(--text-muted);
+  font-size: 10px;
+  font-weight: 750;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.shortcuts-group ul {
+  display: grid;
+  gap: 4px;
+}
+
+.shortcut-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-muted);
+  font-size: 12px;
+}
+
+.shortcut-row kbd {
+  flex: 0 0 auto;
+  font-size: 10px;
+  font-weight: 650;
+}
+
+@media (max-width: 760px) {
+  .welcome-quick-tools {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .diagnostics-spring-input > .diagnostics-form-strip {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .shortcuts-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* Responsive production overrides must remain last in the cascade. */
+
+@media (min-width: 901px) {
+  .application-body {
+    grid-template-columns: 88px minmax(0, 1fr);
+  }
+
+  .activity-bar {
+    align-items: stretch;
+    padding: 7px 5px;
+  }
+
+  .activity-section-label {
+    display: block;
+    padding: 7px 4px 3px;
+    color: var(--text-muted);
+    font-size: 8px;
+    font-weight: 750;
+    letter-spacing: 0.09em;
+    text-align: center;
+    text-transform: uppercase;
+  }
+
+  .activity-item {
+    width: 100%;
+    min-height: 48px;
+    flex: 0 0 48px;
+    flex-direction: column;
+    gap: 3px;
+    padding: 5px 3px;
+  }
+
+  .activity-item > span:not(.sr-only) {
+    display: block;
+    width: 100%;
+    overflow: hidden;
+    font-size: 9px;
+    font-weight: 630;
+    line-height: 1.15;
+    text-align: center;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .activity-item.active::before {
+    left: -5px;
+  }
+}
+
+@media (max-width: 900px) and (min-width: 601px) {
+  .application-body {
+    grid-template-columns: 68px minmax(0, 1fr);
+  }
+
+  .activity-bar {
+    align-items: stretch;
+  }
+
+  .activity-item {
+    width: 100%;
+    min-height: 48px;
+    flex: 0 0 48px;
+    flex-direction: column;
+    gap: 3px;
+  }
+
+  .activity-item > span:not(.sr-only) {
+    display: block;
+    width: 100%;
+    overflow: hidden;
+    font-size: 0;
+    text-align: center;
+    white-space: nowrap;
+  }
+
+  .activity-item > span:not(.sr-only)::after {
+    font-size: 9px;
+    content: attr(data-compact-label);
+  }
+}
+
+@media (max-width: 600px) {
+  [data-topbar] {
+    grid-template-rows: 52px auto;
+  }
+
+  [data-topbar] > .topbar {
+    height: 52px;
+  }
+
+  .topbar {
+    gap: 3px;
+    padding-inline: 6px;
+  }
+
+  .brand {
+    display: inline-flex;
+    width: 40px;
+    min-width: 40px;
+    height: 40px;
+    min-height: 40px;
+    flex: 0 0 40px;
+    justify-content: center;
+    margin-right: 0;
+    padding: 0;
+  }
+
+  .mobile-workspace-context {
+    display: block;
+    min-width: 0;
+    max-width: 86px;
+    overflow: hidden;
+    color: var(--text-secondary);
+    font-size: 11px;
+    font-weight: 680;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .environment-select {
+    width: 74px;
+    max-width: 74px;
+    height: 40px;
+    min-height: 40px;
+    flex: 0 1 74px;
+    margin-left: auto;
+    padding-inline: 4px;
+  }
+
+  .environment-select > select {
+    width: 100%;
+    max-width: 64px;
+    height: 40px;
+    min-height: 40px;
+  }
+
+  .global-search,
+  .topbar .global-search {
+    display: flex;
+    width: 40px;
+    min-width: 40px;
+    max-width: 40px;
+    height: 40px;
+    min-height: 40px;
+    flex: 0 0 40px;
+  }
+
+  .topbar .topbar-actions > .topbar-desktop-action {
+    display: none;
+  }
+
+  .topbar .topbar-actions > .mobile-more-button {
+    display: inline-flex;
+    width: 40px;
+    min-width: 40px;
+    height: 40px;
+    min-height: 40px;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .application-body {
+    grid-template-rows: minmax(0, 1fr) 58px;
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  [data-activity] > .activity-bar {
+    grid-template-columns: repeat(7, minmax(0, 1fr));
+    padding: 3px 4px;
+  }
+
+  .activity-item {
+    min-height: 51px;
+    height: 51px;
+    flex: initial;
+    flex-direction: column;
+    gap: 3px;
+    padding: 4px 1px 3px;
+  }
+
+  .activity-item > span:not(.sr-only)::after {
+    font-size: 9px;
+  }
+
+  .tool-editor-card,
+  .protocol-form,
+  .protocol-result,
+  .automation-form,
+  .automation-result-panel,
+  .diagnostics-work-grid > *,
+  .json-lab-grid > * {
+    min-height: 0;
+  }
+
+  .tool-code-input,
+  .automation-collection-input,
+  .diagnostics-work-grid .tool-code-input {
+    min-height: 160px;
+  }
+
+  .tool-tabs,
+  .request-section-tabs,
+  .response-tabs {
+    -webkit-mask-image: linear-gradient(
+      to right,
+      transparent,
+      #000 9px,
+      #000 calc(100% - 9px),
+      transparent
+    );
+    mask-image: linear-gradient(
+      to right,
+      transparent,
+      #000 9px,
+      #000 calc(100% - 9px),
+      transparent
+    );
+    scrollbar-width: none;
+  }
+
+  .tool-card-actions {
+    position: sticky;
+    bottom: 0;
+    z-index: 3;
+  }
+
+  .response-panel {
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+
+  .response-panel-toolbar {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .response-panel-toolbar > .response-tabs,
+  .response-panel-toolbar > .response-summary,
+  .response-panel-toolbar > .response-placeholder-header {
+    width: 100%;
+  }
+
+  .response-panel-toolbar > .response-summary {
+    min-height: 34px;
+    border-top: 1px solid var(--border);
+  }
+
+  .response-summary-secondary {
+    display: none;
+  }
+
+  .diagnostics-performance-analysis-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .diagnostics-performance-cards {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .diagnostics-performance-cards > article.is-primary {
+    grid-column: 1 / -1;
+  }
+
+  .diagnostics-performance-aggregate .diagnostics-table-wrap,
+  .diagnostics-performance-samples .diagnostics-table-wrap {
+    width: 100%;
+    overflow: visible;
+  }
+
+  .diagnostics-performance-aggregate .diagnostics-table,
+  .diagnostics-performance-samples .diagnostics-table {
+    display: block;
+    width: 100%;
+    min-width: 0;
+    table-layout: auto;
+  }
+
+  .diagnostics-performance-aggregate thead,
+  .diagnostics-performance-samples thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    border: 0;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+  }
+
+  .diagnostics-performance-aggregate tbody,
+  .diagnostics-performance-samples tbody {
+    display: grid;
+    width: 100%;
+    gap: 8px;
+    padding: 8px;
+  }
+
+  .diagnostics-performance-aggregate tbody tr,
+  .diagnostics-performance-samples tbody tr {
+    display: grid;
+    width: 100%;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    overflow: hidden;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface-muted);
+  }
+
+  .diagnostics-performance-aggregate tbody th,
+  .diagnostics-performance-aggregate tbody td,
+  .diagnostics-performance-samples tbody td {
+    display: grid;
+    width: auto;
+    min-width: 0;
+    gap: 3px;
+    padding: 8px 9px;
+    border-right: 0;
+    border-bottom: 1px solid var(--border);
+    color: var(--text);
+    font-size: 11px;
+    text-align: left;
+    white-space: normal;
+  }
+
+  .diagnostics-performance-aggregate tbody th {
+    grid-column: 1 / -1;
+    background: var(--surface);
+  }
+
+  .diagnostics-performance-aggregate tbody th::before,
+  .diagnostics-performance-aggregate tbody td::before,
+  .diagnostics-performance-samples tbody td::before {
+    color: var(--text-muted);
+    font-size: 9px;
+    font-weight: 650;
+    letter-spacing: 0.04em;
+    line-height: 1.25;
+    text-transform: uppercase;
+    content: attr(data-label);
+  }
+
+  .diagnostics-performance-aggregate tbody td:last-child,
+  .diagnostics-performance-samples tbody td:last-child {
+    border-bottom: 0;
+  }
+
+  .diagnostics-performance-samples td[data-performance-field="duration"],
+  .diagnostics-performance-samples td[data-performance-field="url"] {
+    grid-column: 1 / -1;
+  }
+
+  .diagnostics-performance-duration {
+    grid-template-columns: 72px minmax(60px, 1fr);
+  }
+
+  .diagnostics-performance-samples td:last-child code,
+  .diagnostics-performance-sample-error {
+    overflow: visible;
+    text-overflow: clip;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .mock-server-page > .mock-server-workspace.is-empty {
+    min-height: 250px;
+    height: auto;
+    flex: 0 0 auto;
+  }
+
+  .mock-server-page > .mock-server-workspace.is-empty > aside {
+    min-height: 250px;
+    height: auto;
+  }
+
+  .mock-server-page
+    > .mock-server-workspace.is-empty
+    .mock-route-empty {
+    min-height: 180px;
+    flex: 0 0 auto;
+  }
+
+  .mock-route-empty-actions > .button,
+  .sidebar-empty > .button {
+    min-height: 40px;
+  }
+}
+
+@media (max-width: 360px) {
+  .mobile-workspace-context {
+    max-width: 58px;
+  }
+
+  .environment-select {
+    width: 58px;
+    max-width: 58px;
+    min-height: 40px;
+    flex-basis: 58px;
+  }
+
+  .environment-select > select {
+    max-width: 50px;
+    height: 40px;
+    min-height: 40px;
+  }
+
+  .global-search,
+  .topbar .topbar-actions > .mobile-more-button,
+  .brand {
+    width: 40px;
+    min-width: 40px;
+    height: 40px;
+    min-height: 40px;
+  }
+}
+
+/* Keep the request body code surface authoritative over legacy editor rules. */
+.request-section-content .body-editor {
+  grid-template-rows: 40px minmax(0, 1fr) 26px;
+}
+
+.request-body-code-textarea.native-code-editor:focus {
+  box-shadow: none;
+}
+

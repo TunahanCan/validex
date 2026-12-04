@@ -71,6 +71,7 @@ func (s *HTTPSender) Send(ctx context.Context, input PreparedRequest) (Response,
 		MaxContentEncodings:  httpexec.DefaultMaxContentEncoding,
 		RedirectPolicy:       httpexec.FollowRedirects,
 		SuppressDefaultAgent: true,
+		InsecureSkipVerify:   input.InsecureSkipVerify,
 	})
 	result := Response{
 		StatusCode: response.StatusCode,

@@ -550,11 +550,12 @@ function renderPage(root: HTMLElement, state: JSONLabState): void {
             `,
           )}
 
-        ${palettePicker(state.palette)}
-
-        <p class="tool-mode-guidance" id="json-mode-guidance">
-          ${activeMode.description}
-        </p>
+        <div class="json-lab-subbar">
+          <p class="tool-mode-guidance" id="json-mode-guidance">
+            ${activeMode.description}
+          </p>
+          ${palettePicker(state.palette)}
+        </div>
 
         <div data-json-slot="notice">${toolNotice(state.notice)}</div>
 

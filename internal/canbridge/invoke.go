@@ -26,13 +26,24 @@ const (
 	bridgeMethodImportMockOpenAPI       = "ImportMockOpenAPI"
 	bridgeMethodRunSSE                  = "RunSSE"
 	bridgeMethodCancelToolOperation     = "CancelToolOperation"
-	bridgeMethodInspectActuator         = "InspectActuator"
-	bridgeMethodCompareEnvironments     = "CompareEnvironments"
-	bridgeMethodAnalyzeThreadDump       = "AnalyzeThreadDump"
-	bridgeMethodSearchTraceLog          = "SearchTraceLog"
-	bridgeMethodAnalyzeEndpointCoverage = "AnalyzeEndpointCoverage"
+	bridgeMethodInspectMCP              = "InspectMCP"
+	bridgeMethodCallMCP                 = "CallMCP"
+	bridgeMethodGetWebhookCatcher       = "GetWebhookCatcher"
+	bridgeMethodStartWebhookCatcher     = "StartWebhookCatcher"
+	bridgeMethodStopWebhookCatcher      = "StopWebhookCatcher"
+	bridgeMethodClearWebhookEvents      = "ClearWebhookEvents"
+	bridgeMethodSendSampleWebhook       = "SendSampleWebhook"
+	bridgeMethodVerifyWebhookHMAC       = "VerifyWebhookHMAC"
+	bridgeMethodReplayWebhook           = "ReplayWebhook"
+	bridgeMethodVerifyJWT               = "VerifyJWT"
+	bridgeMethodComputeCrypto           = "ComputeCrypto"
+	bridgeMethodBuildSafeAIBundle       = "BuildSafeAIBundle"
 	bridgeMethodRunCollection           = "RunCollection"
 	bridgeMethodAnalyzeNetwork          = "AnalyzeNetwork"
+	bridgeMethodStartPerformanceRun     = "StartPerformanceRun"
+	bridgeMethodGetPerformanceSnapshot  = "GetPerformanceSnapshot"
+	bridgeMethodStopPerformanceRun      = "StopPerformanceRun"
+	bridgeMethodGetPerformanceReport    = "GetPerformanceReport"
 	bridgeMethodLintOpenAPI             = "LintOpenAPI"
 )
 
@@ -51,6 +62,7 @@ type ipcAdmissionLane uint8
 const (
 	ipcAdmissionConcurrent ipcAdmissionLane = iota
 	ipcAdmissionCancellation
+	ipcAdmissionLargeResult
 )
 
 type bridgeMethodDescriptor struct {
@@ -179,7 +191,7 @@ func validateBridgeMethodDescriptor(method bridgeMethodDescriptor) error {
 		return fmt.Errorf("bridge method %q has no invocation handler", method.Name)
 	}
 	switch method.AdmissionLane {
-	case ipcAdmissionConcurrent, ipcAdmissionCancellation:
+	case ipcAdmissionConcurrent, ipcAdmissionCancellation, ipcAdmissionLargeResult:
 	default:
 		return fmt.Errorf(
 			"bridge method %q has unsupported admission lane %d",
@@ -305,22 +317,39 @@ var bridgeMethodRegistry = mustBridgeMethodCatalog(
 		(*Bridge).CancelToolOperation,
 		withBridgeAdmissionLane(ipcAdmissionCancellation),
 	),
-	registerBridgeMethod1(bridgeMethodInspectActuator, (*Bridge).InspectActuator),
-	registerBridgeMethod1(
-		bridgeMethodCompareEnvironments,
-		(*Bridge).CompareEnvironments,
-	),
-	registerBridgeMethod1(
-		bridgeMethodAnalyzeThreadDump,
-		(*Bridge).AnalyzeThreadDump,
-	),
-	registerBridgeMethod1(bridgeMethodSearchTraceLog, (*Bridge).SearchTraceLog),
-	registerBridgeMethod1(
-		bridgeMethodAnalyzeEndpointCoverage,
-		(*Bridge).AnalyzeEndpointCoverage,
-	),
+	registerBridgeMethod1(bridgeMethodInspectMCP, (*Bridge).InspectMCP),
+	registerBridgeMethod1(bridgeMethodCallMCP, (*Bridge).CallMCP),
+	registerBridgeMethod0(bridgeMethodGetWebhookCatcher, (*Bridge).GetWebhookCatcher),
+	registerBridgeMethod1(bridgeMethodStartWebhookCatcher, (*Bridge).StartWebhookCatcher),
+	registerBridgeMethod0(bridgeMethodStopWebhookCatcher, (*Bridge).StopWebhookCatcher),
+	registerBridgeMethod0(bridgeMethodClearWebhookEvents, (*Bridge).ClearWebhookEvents),
+	registerBridgeMethod1(bridgeMethodSendSampleWebhook, (*Bridge).SendSampleWebhook),
+	registerBridgeMethod1(bridgeMethodVerifyWebhookHMAC, (*Bridge).VerifyWebhookHMAC),
+	registerBridgeMethod1(bridgeMethodReplayWebhook, (*Bridge).ReplayWebhook),
+	registerBridgeMethod1(bridgeMethodVerifyJWT, (*Bridge).VerifyJWT),
+	registerBridgeMethod1(bridgeMethodComputeCrypto, (*Bridge).ComputeCrypto),
+	registerBridgeMethod1(bridgeMethodBuildSafeAIBundle, (*Bridge).BuildSafeAIBundle),
 	registerBridgeMethod1(bridgeMethodRunCollection, (*Bridge).RunCollection),
 	registerBridgeMethod1(bridgeMethodAnalyzeNetwork, (*Bridge).AnalyzeNetwork),
+	registerBridgeMethod1(
+		bridgeMethodStartPerformanceRun,
+		(*Bridge).StartPerformanceRun,
+	),
+	registerBridgeMethod1(
+		bridgeMethodGetPerformanceSnapshot,
+		(*Bridge).GetPerformanceSnapshot,
+		withBridgeAdmissionLane(ipcAdmissionLargeResult),
+	),
+	registerBridgeMethod1(
+		bridgeMethodStopPerformanceRun,
+		(*Bridge).StopPerformanceRun,
+		withBridgeAdmissionLane(ipcAdmissionCancellation),
+	),
+	registerBridgeMethod1(
+		bridgeMethodGetPerformanceReport,
+		(*Bridge).GetPerformanceReport,
+		withBridgeAdmissionLane(ipcAdmissionLargeResult),
+	),
 	registerBridgeMethod0(bridgeMethodLintOpenAPI, (*Bridge).LintOpenAPI),
 )
 
@@ -359,6 +388,9 @@ func admissionLaneForBridgeMethod(methodName string) ipcAdmissionLane {
 func (lane ipcAdmissionLane) String() string {
 	if lane == ipcAdmissionCancellation {
 		return "cancellation"
+	}
+	if lane == ipcAdmissionLargeResult {
+		return "large-result"
 	}
 	return "concurrent"
 }

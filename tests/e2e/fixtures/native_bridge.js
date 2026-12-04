@@ -115,6 +115,14 @@
     }
   };
 
+  const initialWebhook = () => ({
+    running: false,
+    port: 0,
+    url: "",
+    totalCount: 0,
+    events: [],
+  });
+
   const state = {
     calls: [],
     clipboard: "",
@@ -124,6 +132,335 @@
     deferredCounts: new Map(),
     pending: new Map(),
     mock: initialMock(),
+    webhook: initialWebhook(),
+    performance: {
+      runId: "perf-e2e-1",
+      plan: null,
+      status: "completed",
+    },
+  };
+
+  const performanceMetricGroup = () => ({
+    requests: 3,
+    wireRequests: 4,
+    reusedConnections: 2,
+    successful: 2,
+    failed: 1,
+    checks: 3,
+    failedChecks: 1,
+    bytesSent: 180,
+    bytesReceived: 960,
+    latency: {
+      all: { count: 3, minMs: 18, maxMs: 42, meanMs: 28, p50Ms: 24, p90Ms: 42, p95Ms: 42, p99Ms: 42 },
+      success: { count: 2, minMs: 18, maxMs: 24, meanMs: 21, p50Ms: 18, p90Ms: 24, p95Ms: 24, p99Ms: 24 },
+      failure: { count: 1, minMs: 42, maxMs: 42, meanMs: 42, p50Ms: 42, p90Ms: 42, p95Ms: 42, p99Ms: 42 },
+    },
+  });
+
+  const performanceLatency = (count, mean, p95 = mean) => ({
+    count,
+    minMs: count ? mean : 0,
+    maxMs: count ? p95 : 0,
+    meanMs: count ? mean : 0,
+    p50Ms: count ? mean : 0,
+    p90Ms: count ? p95 : 0,
+    p95Ms: count ? p95 : 0,
+    p99Ms: count ? p95 : 0,
+  });
+
+  // Keep the browser fixture aligned with the native report boundary. Report
+  // plans never echo request material: scalar data is replaced, while URL
+  // structure is retained with one-way hashes for path components.
+  const performanceSHA256 = (value) => {
+    const bytes = new TextEncoder().encode(String(value));
+    const constants = [
+      0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5,
+      0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+      0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3,
+      0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+      0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc,
+      0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+      0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+      0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+      0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13,
+      0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+      0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3,
+      0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+      0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5,
+      0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+      0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208,
+      0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+    ];
+    const state = [
+      0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+      0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+    ];
+    const length = Math.ceil((bytes.length + 9) / 64) * 64;
+    const input = new Uint8Array(length);
+    input.set(bytes);
+    input[bytes.length] = 0x80;
+    const view = new DataView(input.buffer);
+    const bitLength = bytes.length * 8;
+    view.setUint32(length - 8, Math.floor(bitLength / 0x100000000), false);
+    view.setUint32(length - 4, bitLength >>> 0, false);
+    const rotate = (word, bits) => (word >>> bits) | (word << (32 - bits));
+    const words = new Uint32Array(64);
+    for (let offset = 0; offset < input.length; offset += 64) {
+      for (let index = 0; index < 16; index += 1) {
+        words[index] = view.getUint32(offset + index * 4, false);
+      }
+      for (let index = 16; index < 64; index += 1) {
+        const left = words[index - 15];
+        const right = words[index - 2];
+        const sigma0 = rotate(left, 7) ^ rotate(left, 18) ^ (left >>> 3);
+        const sigma1 = rotate(right, 17) ^ rotate(right, 19) ^ (right >>> 10);
+        words[index] = (words[index - 16] + sigma0 + words[index - 7] + sigma1) >>> 0;
+      }
+      let [a, b, c, d, e, f, g, h] = state;
+      for (let index = 0; index < 64; index += 1) {
+        const sum1 = rotate(e, 6) ^ rotate(e, 11) ^ rotate(e, 25);
+        const choice = (e & f) ^ (~e & g);
+        const first = (h + sum1 + choice + constants[index] + words[index]) >>> 0;
+        const sum0 = rotate(a, 2) ^ rotate(a, 13) ^ rotate(a, 22);
+        const majority = (a & b) ^ (a & c) ^ (b & c);
+        const second = (sum0 + majority) >>> 0;
+        h = g;
+        g = f;
+        f = e;
+        e = (d + first) >>> 0;
+        d = c;
+        c = b;
+        b = a;
+        a = (first + second) >>> 0;
+      }
+      state[0] = (state[0] + a) >>> 0;
+      state[1] = (state[1] + b) >>> 0;
+      state[2] = (state[2] + c) >>> 0;
+      state[3] = (state[3] + d) >>> 0;
+      state[4] = (state[4] + e) >>> 0;
+      state[5] = (state[5] + f) >>> 0;
+      state[6] = (state[6] + g) >>> 0;
+      state[7] = (state[7] + h) >>> 0;
+    }
+    return state.map((word) => word.toString(16).padStart(8, "0")).join("");
+  };
+
+  const performanceProtectedValue = (value, fingerprint = false) =>
+    fingerprint
+      ? `[SHA256:${performanceSHA256(String(value))}]`
+      : "[REDACTED]";
+
+  const performanceProtectedValues = (values) => values === undefined
+    ? undefined
+    : Object.fromEntries(
+        Object.keys(values).map((key) => [key, "[REDACTED]"]),
+      );
+
+  const performanceProtectedURL = (raw) => {
+    try {
+      const target = new URL(raw);
+      if (target.username || target.password) {
+        const userInfo = target.username + (target.password ? `:${target.password}` : "");
+        target.username = performanceProtectedValue(userInfo, true);
+        target.password = "";
+      }
+      target.pathname = target.pathname
+        .split("/")
+        .map((segment) => segment ? performanceProtectedValue(segment, true) : "")
+        .join("/");
+      const query = [...target.searchParams.entries()];
+      target.search = "";
+      for (const [key] of query) target.searchParams.append(key, "[REDACTED]");
+      if (target.hash) {
+        target.hash = performanceProtectedValue(target.hash.slice(1), true);
+      }
+      return target.toString()
+        .replaceAll("[SHA256:", "%5BSHA256:")
+        .replaceAll("]", "%5D");
+    } catch {
+      return performanceProtectedValue(raw, true);
+    }
+  };
+
+  const performanceProtectedSteps = (steps) => steps?.map((step) => ({
+    ...clone(step),
+    variables: performanceProtectedValues(step.variables),
+    tags: performanceProtectedValues(step.tags),
+    request: {
+      ...clone(step.request),
+      url: performanceProtectedURL(step.request.url),
+      ...(step.request.body ? { body: "[REDACTED]" } : {}),
+      headers: (step.request.headers || []).map((header) => ({
+        ...header,
+        value: "[REDACTED]",
+      })),
+    },
+    assertions: (step.assertions || []).map((assertion) => ({
+      ...clone(assertion),
+      ...(["status", "duration_ms"].includes(assertion.target)
+        ? {}
+        : { expected: "[REDACTED]" }),
+    })),
+    extractors: (step.extractors || []).map((extractor) => ({
+      ...clone(extractor),
+      ...(extractor.default === undefined ? {} : { default: "[REDACTED]" }),
+    })),
+  }));
+
+  const performanceProtectedPlan = (plan) => ({
+    ...clone(plan),
+    variables: performanceProtectedValues(plan?.variables),
+    tags: performanceProtectedValues(plan?.tags),
+    dataFeeder: plan?.dataFeeder
+      ? {
+          ...clone(plan.dataFeeder),
+          rows: plan.dataFeeder.rows.map(performanceProtectedValues),
+        }
+      : undefined,
+    setup: performanceProtectedSteps(plan?.setup),
+    scenario: {
+      ...clone(plan?.scenario),
+      steps: performanceProtectedSteps(plan?.scenario?.steps),
+    },
+    teardown: performanceProtectedSteps(plan?.teardown),
+    thresholds: (plan?.thresholds || []).map((threshold) => ({
+      ...clone(threshold),
+      ...(threshold.scope?.tagKey
+        ? {
+            scope: {
+              ...threshold.scope,
+              tagValue: performanceProtectedValue(threshold.scope.tagValue, true),
+            },
+          }
+        : {}),
+    })),
+  });
+
+  const performanceThresholdResults = () =>
+    (state.performance.plan?.thresholds || []).map((threshold) => {
+      const reported = clone(threshold);
+      if (reported.scope?.tagKey) {
+        reported.scope.tagValue = performanceProtectedValue(
+          reported.scope.tagValue,
+          true,
+        );
+      }
+      if (threshold.scope?.stepId === "missing-step") {
+        return {
+          threshold: reported,
+          actual: 0,
+          passed: false,
+          error: "threshold scope matched no requests",
+        };
+      }
+      const actual = {
+        latency_p95_ms: 42,
+        error_rate: 1 / 3,
+        dropped_iterations: 0,
+      }[threshold.metric] ?? 1;
+      const passed = {
+        lt: actual < threshold.value,
+        lte: actual <= threshold.value,
+        gt: actual > threshold.value,
+        gte: actual >= threshold.value,
+        eq: actual === threshold.value,
+      }[threshold.operator] ?? false;
+      return { threshold: reported, actual, passed };
+    });
+
+  const performanceSnapshot = (status = state.performance.status) => {
+    const startedAt = "2026-09-23T10:00:00.000Z";
+    const requestMetrics = performanceMetricGroup();
+    return {
+      runId: state.performance.runId,
+      status,
+      name: state.performance.plan?.name || "E2E load test",
+      fingerprint: "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+      executionFingerprint: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      startedAt,
+      ...(status === "running" ? {} : { finishedAt: "2026-09-23T10:00:01.000Z" }),
+      elapsedMs: status === "running" ? 250 : 1000,
+      stage: {
+        index: 0,
+        name: "steady",
+        model: "constant-vus",
+        startedAt,
+        elapsedMs: status === "running" ? 250 : 1000,
+        offered: 3,
+        completed: status === "running" ? 1 : 3,
+        dropped: 0,
+      },
+      metrics: {
+        offeredIterations: 3,
+        startedIterations: 3,
+        completedIterations: status === "running" ? 1 : 3,
+        droppedIterations: 0,
+        successfulIterations: 2,
+        failedIterations: 1,
+        loadDurationMs: 1000,
+        offerDurationMs: 1000,
+        offeredRate: 3,
+        achievedRate: 3,
+        requestRate: 3,
+        maxActiveVUs: 2,
+        maxInFlightRequests: 2,
+        schedulingDelay: performanceLatency(3, 0.4, 0.8),
+        timings: {
+          dns: performanceLatency(1, 2),
+          connect: performanceLatency(2, 4, 5),
+          tls: performanceLatency(1, 6),
+          write: performanceLatency(4, 0.5, 0.8),
+          ttfb: performanceLatency(4, 17, 26),
+          download: performanceLatency(4, 3, 5),
+        },
+        requests: requestMetrics,
+        lifecycle: {
+          setup: { ...performanceMetricGroup(), requests: 0, wireRequests: 0, reusedConnections: 0, successful: 0, failed: 0, checks: 0, failedChecks: 0, bytesSent: 0, bytesReceived: 0, latency: { all: performanceLatency(0, 0), success: performanceLatency(0, 0), failure: performanceLatency(0, 0) } },
+          teardown: { ...performanceMetricGroup(), requests: 0, wireRequests: 0, reusedConnections: 0, successful: 0, failed: 0, checks: 0, failedChecks: 0, bytesSent: 0, bytesReceived: 0, latency: { all: performanceLatency(0, 0), success: performanceLatency(0, 0), failure: performanceLatency(0, 0) } },
+        },
+        byStatus: { "200": requestMetrics },
+        byStage: { "0": requestMetrics },
+      },
+      buckets: [{
+        startUnixMs: 1790157600000,
+        widthMs: 1000,
+        offeredIterations: 3,
+        startedIterations: 3,
+        completedIterations: 3,
+        droppedIterations: 0,
+        successfulIterations: 2,
+        failedIterations: 1,
+        requests: requestMetrics,
+      }],
+      samples: [{
+        iteration: 1,
+        vu: 1,
+        stageIndex: 0,
+        stageName: "steady",
+        stepId: "request",
+        stepName: "Request",
+        startedUnixMs: 1790157600000,
+        durationMs: 24,
+        schedulingDelayMs: 0.4,
+        wireRequests: 2,
+        reusedConnections: 1,
+        timing: { dnsMs: 2, connectMs: 4, tlsMs: 6, writeMs: 0.5, ttfbMs: 17, downloadMs: 3 },
+        statusCode: 200,
+        success: true,
+        workerIndex: 0,
+      }],
+      thresholds: performanceThresholdResults(),
+      generator: {
+        scope: "process",
+        capturedUnixMs: 1790157601000,
+        workerCount: 1,
+        goroutines: 18,
+        heapAllocBytes: 4194304,
+        heapInUseBytes: 6291456,
+        sysBytes: 12582912,
+        numGc: 3,
+      },
+    };
   };
 
   const enqueuePending = (method, pending) => {
@@ -210,7 +547,7 @@
   };
 
   const bootstrap = {
-    appVersion: "0.2.0-e2e",
+    appVersion: "2.0.0-e2e",
     workspaceId: "validex-e2e",
     workspaceName: "Validex E2E Workspace",
     environments: [
@@ -473,122 +810,228 @@
       }
       return false;
     },
-    InspectActuator: (input) =>
-      call("InspectActuator", input, {
-        health: {
-          status: "UP",
-          data: { status: "UP", components: { db: { status: "UP" } } },
-        },
-        mappings: {
-          data: { contexts: { application: { mappings: {} } } },
-        },
-        metrics: {
-          capturedAt: now(),
-          metrics: {
-            "jvm.memory.used": {
-              name: "jvm.memory.used",
-              description: "JVM memory used",
-              baseUnit: "bytes",
-              measurements: { VALUE: 1048576 },
-            },
-            "process.cpu.usage": {
-              name: "process.cpu.usage",
-              measurements: { VALUE: 0.21 },
-            },
-          },
-        },
-        deltas: input.before
-          ? [
-              {
-                metric: "jvm.memory.used",
-                statistic: "VALUE",
-                before: 900000,
-                after: 1048576,
-                delta: 148576,
-                percentChange: 16.5,
+    InspectMCP: (input) =>
+      call("InspectMCP", input, {
+        ok: true,
+        transport: input?.transport || "http",
+        serverName: "validex-e2e-mcp",
+        serverVersion: "2.0.0",
+        protocolVersion: "2024-11-05",
+        sessionId: "sess-e2e-001",
+        durationMs: 14,
+        tools: [
+          {
+            name: "search_orders",
+            description: "Search orders by customer status and limit",
+            inputSchema: {
+              type: "object",
+              properties: {
+                status: {
+                  type: "string",
+                  description: "Order lifecycle status",
+                  enum: ["pending", "paid", "shipped"],
+                },
+                limit: {
+                  type: "integer",
+                  description: "Maximum rows to return",
+                  default: 20,
+                },
               },
-            ]
-          : [],
-      }),
-    CompareEnvironments: (input) =>
-      call("CompareEnvironments", input, {
-        method: input.method,
-        path: input.path,
-        responses: input.targets.map((target, index) => ({
-          name: target.name,
-          url: `${target.baseUrl}${input.path}`,
-          statusCode: index === 2 ? 503 : 200,
-          durationMs: 20 + index,
-          headers: { "content-type": ["application/json"] },
-          body: JSON.stringify({ environment: target.name, ready: index !== 2 }),
-          contentType: "application/json",
-          truncated: false,
-        })),
-        comparisons: [
+              required: ["status"],
+            },
+          },
           {
-            baseline: input.targets[0]?.name || "Local",
-            candidate: input.targets[1]?.name || "Test",
-            statusMatch: true,
-            baselineStatus: 200,
-            candidateStatus: 200,
-            headerDifferences: [],
-            headerDifferencesTruncated: false,
-            bodyEqual: false,
-            bodyMode: "json",
-            jsonDifferences: [
-              {
-                path: "$.environment",
-                kind: "changed",
-                baseline: "Local",
-                candidate: "Test",
+            name: "get_order_detail",
+            description: "Fetch full order payload by ID",
+            inputSchema: {
+              type: "object",
+              properties: {
+                orderId: { type: "string", description: "Order identifier" },
               },
-            ],
-            jsonDifferencesTruncated: false,
+              required: ["orderId"],
+            },
           },
         ],
-      }),
-    AnalyzeThreadDump: (input) =>
-      call("AnalyzeThreadDump", input, {
-        threadCount: 3,
-        stateCounts: { RUNNABLE: 1, BLOCKED: 2 },
-        blockedThreads: [
-          { name: "worker-2", state: "BLOCKED", clues: ["waiting for monitor"] },
-        ],
-        deadlockDetected: false,
-        repeatedStacks: [
+        resources: [
           {
-            count: 2,
-            frames: ["com.example.Worker.run(Worker.java:42)"],
-            threads: ["worker-1", "worker-2"],
+            uri: "validex://orders/schema.json",
+            name: "Order Schema",
+            description: "Canonical JSON schema for orders",
+            mimeType: "application/json",
           },
         ],
-        truncated: false,
-      }),
-    SearchTraceLog: (input) =>
-      call("SearchTraceLog", input, {
-        query: input.query,
-        matches: [
+        prompts: [
           {
-            lineNumber: 2,
-            line: `2026-07-29 INFO traceId=${input.query} order created`,
+            name: "triage_order_error",
+            description: "Generate structured triage checklist for an order failure",
+            arguments: [{ name: "orderId", description: "Order ID", required: true }],
           },
         ],
-        scannedLines: 3,
-        truncated: false,
+        transcript: [
+          {
+            method: "initialize",
+            durationMs: 6,
+            request: '{"jsonrpc":"2.0","id":1,"method":"initialize"}',
+            response: '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2024-11-05"}}',
+          },
+          {
+            method: "tools/list",
+            durationMs: 8,
+            request: '{"jsonrpc":"2.0","id":2,"method":"tools/list"}',
+            response: '{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"search_orders"}]}}',
+          },
+        ],
       }),
-    AnalyzeEndpointCoverage: (input) =>
-      call("AnalyzeEndpointCoverage", input, {
-        totalKnown: input.known.length,
-        covered: Math.min(input.known.length, input.observed.length),
-        coveragePercent: input.known.length ? 50 : 0,
-        endpoints: input.known.map((endpoint, index) => ({
-          method: endpoint.method,
-          path: endpoint.path,
-          hitCount: index === 0 ? 3 : 0,
-          observedPaths: index === 0 ? [endpoint.path] : [],
-          observedPathsTruncated: false,
-        })),
-        unknownObserved: [],
+    CallMCP: (input) =>
+      call("CallMCP", input, {
+        ok: true,
+        kind: input?.kind || "tool",
+        target: input?.name || input?.uri || "search_orders",
+        isError: false,
+        durationMs: 9,
+        result: {
+          content: [
+            {
+              type: "text",
+              text: '{"orders":[{"id":"ord-1042","status":"paid","total":149.90}]}',
+            },
+          ],
+        },
+        transcript: [
+          {
+            method: "tools/call",
+            durationMs: 9,
+            request: JSON.stringify({
+              jsonrpc: "2.0",
+              id: 3,
+              method: "tools/call",
+              params: { name: input?.name || "search_orders", arguments: input?.arguments || {} },
+            }),
+            response: '{"jsonrpc":"2.0","id":3,"result":{"content":[{"type":"text","text":"ok"}]}}',
+          },
+        ],
+      }),
+    GetWebhookCatcher: () =>
+      call("GetWebhookCatcher", undefined, () => state.webhook),
+    StartWebhookCatcher: async (input) => {
+      record("StartWebhookCatcher", input);
+      if (Object.prototype.hasOwnProperty.call(state.overrides, "StartWebhookCatcher")) {
+        return configuredValue("StartWebhookCatcher", input, state.webhook);
+      }
+      state.webhook.running = true;
+      state.webhook.port = input?.port || 43222;
+      state.webhook.url = `http://127.0.0.1:${state.webhook.port}/webhook`;
+      return clone(state.webhook);
+    },
+    StopWebhookCatcher: async () => {
+      record("StopWebhookCatcher", undefined);
+      if (Object.prototype.hasOwnProperty.call(state.overrides, "StopWebhookCatcher")) {
+        return configuredValue("StopWebhookCatcher", undefined, state.webhook);
+      }
+      state.webhook.running = false;
+      state.webhook.url = "";
+      return clone(state.webhook);
+    },
+    ClearWebhookEvents: async () => {
+      record("ClearWebhookEvents", undefined);
+      state.webhook.events = [];
+      state.webhook.totalCount = 0;
+      return clone(state.webhook);
+    },
+    SendSampleWebhook: async (input) => {
+      record("SendSampleWebhook", input);
+      if (Object.prototype.hasOwnProperty.call(state.overrides, "SendSampleWebhook")) {
+        return configuredValue("SendSampleWebhook", input, {
+          ok: true,
+        });
+      }
+      const isGithub = input?.provider === "github";
+      const body = isGithub
+        ? '{"action":"opened","repository":{"full_name":"validex/core"},"pull_request":{"number":42}}'
+        : '{"id":"evt_e2e_101","type":"payment_intent.succeeded","data":{"object":{"amount":4900,"currency":"usd"}}}';
+      const event = {
+        id: `wh-${state.webhook.totalCount + 1}`,
+        receivedAt: now(),
+        method: "POST",
+        path: isGithub ? "/webhooks/github" : "/webhooks/stripe",
+        remoteAddr: "127.0.0.1:50000",
+        contentType: "application/json",
+        headers: isGithub
+          ? {
+              "Content-Type": ["application/json"],
+              "X-GitHub-Event": ["pull_request"],
+              "X-Hub-Signature-256": ["sha256=e2e7f4a2b8c1"],
+            }
+          : {
+              "Content-Type": ["application/json"],
+              "Stripe-Signature": ["t=1700000000,v1=e2e7f4a2b8c1"],
+            },
+        body,
+        sizeBytes: body.length,
+      };
+      state.webhook.events.unshift(event);
+      state.webhook.totalCount += 1;
+      return {
+        ok: true,
+        event: clone(event),
+      };
+    },
+    VerifyWebhookHMAC: (input) =>
+      call("VerifyWebhookHMAC", input, {
+        valid: true,
+        algorithm: input?.algorithm || "sha256",
+        encoding: input?.encoding || "hex",
+        expected: "e2e7f4a2b8c1",
+        provided: input?.signature || "t=1700000000,v1=e2e7f4a2b8c1",
+        matchedFormat: "stripe",
+      }),
+    ReplayWebhook: (input) =>
+      call("ReplayWebhook", input, () => {
+        const count = Number(input?.count) || 1;
+        const attempts = Array.from({ length: count }, (_, idx) => ({
+          attempt: idx + 1,
+          statusCode: 200,
+          status: "200 OK",
+          durationMs: 11 + idx,
+          bodyPreview: '{"received":true,"idempotent":true}',
+        }));
+        return {
+          ok: true,
+          targetUrl: input?.targetUrl || "http://127.0.0.1:8080/webhooks",
+          count,
+          idempotentConsistent: true,
+          attempts,
+        };
+      }),
+    VerifyJWT: (input) =>
+      call("VerifyJWT", input, {
+        status: "verified",
+        signatureVerified: true,
+        claimsMatched: true,
+        algorithm: "RS256",
+        keyId: "e2e-key",
+        keySource: input.jwksUrl ? "jwks" : "pem",
+        findings: ["signature_valid", "expiration_valid"],
+      }),
+    ComputeCrypto: (input) =>
+      call("ComputeCrypto", input, {
+        ok: true,
+        operation: input?.operation || "hmac-sha256",
+        hex: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        base64: "47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=",
+        output: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      }),
+    BuildSafeAIBundle: (input) =>
+      call("BuildSafeAIBundle", input, {
+        ok: true,
+        redactedText: "Authorization: Bearer [REDACTED_JWT]\nX-Api-Key: [REDACTED_SECRET]",
+        markdown:
+          "# Debug Report\n\n```text\nAuthorization: Bearer [REDACTED_JWT]\nX-Api-Key: [REDACTED_SECRET]\n```",
+        totalMasked: 2,
+        hits: [
+          { category: "jwt", count: 1 },
+          { category: "secret", count: 1 },
+        ],
       }),
     RunCollection: (input) =>
       call("RunCollection", input, {
@@ -679,6 +1122,33 @@
           usedGetFallback: false,
         },
       }),
+    StartPerformanceRun: (input) =>
+      call("StartPerformanceRun", input, () => {
+        state.performance.plan = clone(input.plan);
+        state.performance.status = "running";
+        return {
+          runId: state.performance.runId,
+          snapshot: performanceSnapshot("running"),
+        };
+      }),
+    GetPerformanceSnapshot: (input) =>
+      call("GetPerformanceSnapshot", input, () => {
+        state.performance.status = "completed";
+        return { snapshot: performanceSnapshot("completed") };
+      }),
+    StopPerformanceRun: (input) =>
+      call("StopPerformanceRun", input, () => {
+        state.performance.status = "canceled";
+        return { stopped: true };
+      }),
+    GetPerformanceReport: (input) =>
+      call("GetPerformanceReport", input, () => ({
+        report: {
+          ...performanceSnapshot(state.performance.status),
+          plan: performanceProtectedPlan(state.performance.plan),
+          durationMs: 1000,
+        },
+      })),
     LintOpenAPI: () =>
       call("LintOpenAPI", undefined, {
         path: "/fixtures/orders.openapi.yaml",
@@ -819,6 +1289,12 @@
       state.deferredCounts.clear();
       state.pending.clear();
       state.mock = initialMock();
+      state.webhook = initialWebhook();
+      state.performance = {
+        runId: "perf-e2e-1",
+        plan: null,
+        status: "completed",
+      };
     },
     setMockHit(hit) {
       state.mock.hits = [clone(hit)];

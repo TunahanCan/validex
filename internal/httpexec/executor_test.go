@@ -123,6 +123,79 @@ func TestExecutorAppliesExplicitRedirectPolicies(t *testing.T) {
 	}
 }
 
+func TestExecutorTLSVerificationOptInUsesAnIsolatedConnectionPool(t *testing.T) {
+	t.Parallel()
+	server := httptest.NewTLSServer(http.HandlerFunc(func(
+		response http.ResponseWriter,
+		_ *http.Request,
+	) {
+		response.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+
+	executor := NewExecutor(ExecutorConfig{})
+	defer executor.CloseIdleConnections()
+	request := Request{Method: http.MethodGet, URL: server.URL}
+
+	if _, err := executor.Execute(
+		context.Background(),
+		request,
+		Options{},
+	); err == nil {
+		t.Fatal("verified request unexpectedly trusted the test certificate")
+	}
+
+	insecure, err := executor.Execute(
+		context.Background(),
+		request,
+		Options{InsecureSkipVerify: true},
+	)
+	if err != nil {
+		t.Fatalf("explicit insecure request failed: %v", err)
+	}
+	if insecure.StatusCode != http.StatusNoContent {
+		t.Fatalf("insecure status = %d, want %d", insecure.StatusCode, http.StatusNoContent)
+	}
+
+	if _, err := executor.Execute(
+		context.Background(),
+		request,
+		Options{},
+	); err == nil {
+		t.Fatal("insecure connection leaked into a later verified request")
+	}
+}
+
+func TestExecutorTLSVerificationOptInSupportsForcedHTTP1(t *testing.T) {
+	t.Parallel()
+	server := httptest.NewTLSServer(http.HandlerFunc(func(
+		response http.ResponseWriter,
+		request *http.Request,
+	) {
+		if request.ProtoMajor != 1 {
+			t.Errorf("protocol = %s, want HTTP/1.x", request.Proto)
+		}
+		response.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+
+	executor := NewExecutor(ExecutorConfig{})
+	defer executor.CloseIdleConnections()
+	result, err := executor.Execute(context.Background(), Request{
+		Method: http.MethodDelete,
+		URL:    server.URL,
+		Headers: []HeaderField{
+			{Name: "Content-Length", Value: "0"},
+		},
+	}, Options{InsecureSkipVerify: true})
+	if err != nil {
+		t.Fatalf("forced HTTP/1 insecure request failed: %v", err)
+	}
+	if result.StatusCode != http.StatusNoContent {
+		t.Fatalf("status = %d, want %d", result.StatusCode, http.StatusNoContent)
+	}
+}
+
 func TestExecutorDecodesResponsesAndClassifiesEncodingFailures(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -382,6 +455,20 @@ func TestExecutorNeverClosesCallerOwnedCustomTransport(t *testing.T) {
 	executor.CloseIdleConnections()
 	if transport.closed.Load() {
 		t.Fatal("caller-owned transport was closed")
+	}
+}
+
+func TestExecutorRejectsInsecureTLSForCustomTransport(t *testing.T) {
+	t.Parallel()
+	executor := NewExecutor(ExecutorConfig{
+		Client: &http.Client{Transport: &trackingRoundTripper{}},
+	})
+	_, err := executor.Execute(context.Background(), Request{
+		Method: http.MethodGet,
+		URL:    "https://api.example.test",
+	}, Options{InsecureSkipVerify: true})
+	if !errors.Is(err, ErrInsecureTLSUnsupported) {
+		t.Fatalf("Execute() error = %v, want ErrInsecureTLSUnsupported", err)
 	}
 }
 

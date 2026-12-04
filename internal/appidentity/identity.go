@@ -30,6 +30,7 @@ var manifestJSON []byte
 type Component string
 
 const (
+	Desktop Component = "desktop"
 	Backend Component = "backend"
 	CLI     Component = "cli"
 
@@ -125,7 +126,7 @@ func metadata(version, revision string, build *debug.BuildInfo) buildMetadata {
 
 func currentMetadata() buildMetadata {
 	build, _ := debug.ReadBuildInfo()
-	return metadata(Version, Revision, build)
+	return metadata(CurrentVersion(), Revision, build)
 }
 
 // Collect creates a report without failing startup when executable metadata is
@@ -159,6 +160,9 @@ func collect(
 		report.addError("manifest", manifestErr)
 	}
 	switch component {
+	case Desktop:
+		report.ComponentID = manifest.ApplicationID
+		report.ProcessName = strings.ToLower(manifest.ApplicationName)
 	case Backend:
 		report.ComponentID = manifest.ApplicationID
 		report.ProcessName = manifest.BackendProcessName

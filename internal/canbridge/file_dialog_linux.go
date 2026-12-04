@@ -11,62 +11,84 @@ import (
 )
 
 func openSystemFile(ctx context.Context, options fileDialogOptions) (string, error) {
-	if binary, err := exec.LookPath("zenity"); err == nil {
-		arguments := []string{"--file-selection", "--title=" + options.Title}
-		if len(options.Extensions) > 0 {
-			patterns := make([]string, 0, len(options.Extensions))
-			for _, extension := range options.Extensions {
-				patterns = append(patterns, "*."+strings.TrimPrefix(extension, "."))
-			}
-			arguments = append(arguments, "--file-filter=Supported files | "+strings.Join(patterns, " "))
+	for _, tool := range []string{"zenity", "kdialog", "yad", "qarma"} {
+		binary, err := exec.LookPath(tool)
+		if err != nil {
+			continue
 		}
-		return runLinuxFilePicker(ctx, binary, arguments...)
+		return runLinuxFilePicker(ctx, binary, linuxOpenDialogArgs(tool, options)...)
 	}
-	if binary, err := exec.LookPath("kdialog"); err == nil {
-		patterns := make([]string, 0, len(options.Extensions))
-		for _, extension := range options.Extensions {
-			patterns = append(patterns, "*."+strings.TrimPrefix(extension, "."))
-		}
-		filter := strings.Join(patterns, " ")
-		return runLinuxFilePicker(ctx, binary, "--getopenfilename", "", filter, "--title", options.Title)
-	}
-	return "", fmt.Errorf("no supported native file picker found; install zenity or kdialog")
+	return "", fmt.Errorf("no supported native file picker found; install zenity, kdialog, yad, or qarma")
 }
 
 func saveSystemFile(
 	ctx context.Context,
 	options fileSaveDialogOptions,
 ) (string, error) {
-	if binary, err := exec.LookPath("zenity"); err == nil {
-		arguments := []string{
-			"--file-selection",
+	for _, tool := range []string{"zenity", "kdialog", "yad", "qarma"} {
+		binary, err := exec.LookPath(tool)
+		if err != nil {
+			continue
+		}
+		return runLinuxFilePicker(ctx, binary, linuxSaveDialogArgs(tool, options)...)
+	}
+	return "", fmt.Errorf("no supported native file saver found; install zenity, kdialog, yad, or qarma")
+}
+
+func linuxOpenDialogArgs(tool string, options fileDialogOptions) []string {
+	patterns := fileDialogPatterns(options.Extensions)
+	if tool == "kdialog" {
+		return []string{"--getopenfilename", "", strings.Join(patterns, " "), "--title", options.Title}
+	}
+	if tool == "yad" {
+		args := []string{"--file", "--title=" + options.Title}
+		if len(patterns) > 0 {
+			args = append(args, "--file-filter=Supported files | "+strings.Join(patterns, " "))
+		}
+		return args
+	}
+	args := []string{"--file-selection", "--title=" + options.Title}
+	if len(patterns) > 0 {
+		args = append(args, "--file-filter=Supported files | "+strings.Join(patterns, " "))
+	}
+	return args
+}
+
+func linuxSaveDialogArgs(tool string, options fileSaveDialogOptions) []string {
+	patterns := fileDialogPatterns(options.Extensions)
+	if tool == "kdialog" {
+		return []string{
+			"--getsavefilename",
+			options.DefaultFilename,
+			strings.Join(patterns, " "),
+			"--title",
+			options.Title,
+		}
+	}
+	if tool == "yad" {
+		args := []string{
+			"--file",
 			"--save",
 			"--confirm-overwrite",
 			"--title=" + options.Title,
 			"--filename=" + options.DefaultFilename,
 		}
-		if len(options.Extensions) > 0 {
-			arguments = append(
-				arguments,
-				"--file-filter=Supported files | "+
-					strings.Join(fileDialogPatterns(options.Extensions), " "),
-			)
+		if len(patterns) > 0 {
+			args = append(args, "--file-filter=Supported files | "+strings.Join(patterns, " "))
 		}
-		return runLinuxFilePicker(ctx, binary, arguments...)
+		return args
 	}
-	if binary, err := exec.LookPath("kdialog"); err == nil {
-		filter := strings.Join(fileDialogPatterns(options.Extensions), " ")
-		return runLinuxFilePicker(
-			ctx,
-			binary,
-			"--getsavefilename",
-			options.DefaultFilename,
-			filter,
-			"--title",
-			options.Title,
-		)
+	args := []string{
+		"--file-selection",
+		"--save",
+		"--confirm-overwrite",
+		"--title=" + options.Title,
+		"--filename=" + options.DefaultFilename,
 	}
-	return "", fmt.Errorf("no supported native file saver found; install zenity or kdialog")
+	if len(patterns) > 0 {
+		args = append(args, "--file-filter=Supported files | "+strings.Join(patterns, " "))
+	}
+	return args
 }
 
 func fileDialogPatterns(extensions []string) []string {

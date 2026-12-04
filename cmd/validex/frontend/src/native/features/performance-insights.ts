@@ -121,7 +121,7 @@ function comparison(summary: URLPerformanceSummary, baseline: URLPerformanceSumm
 export function renderPerformanceHistory(history: readonly PerformanceRunRecord[]): TrustedHTMLFragment {
   if (!history.length) return html``;
   return html`<section class="performance-panel performance-history" aria-labelledby="performance-history-title">
-    <header><div><h3 id="performance-history-title">${t("performance.insights.history")}</h3><p>${t("performance.insights.historyDescription")}</p></div>${icon("history", 18)}</header>
+    <header><div><h3 id="performance-history-title">${t("performance.insights.history")}</h3><p>${t("performance.insights.historyDescription")}</p></div><button type="button" class="button button-ghost button-sm" data-diagnostics-action="performance-clear-history">${t("perfLab.clearHistory")}</button></header>
     <div class="performance-table-wrap"><table>
       <thead><tr><th scope="col">${t("performance.insights.started")}</th><th scope="col">${t("performance.insights.target")}</th><th scope="col">${t("performance.insights.requests")}</th><th scope="col">P95</th><th scope="col">${t("diagnostics.performance.errorRate")}</th><th scope="col"><span class="sr-only">${t("performance.insights.open")}</span></th></tr></thead>
       <tbody>${history.map((record) => {

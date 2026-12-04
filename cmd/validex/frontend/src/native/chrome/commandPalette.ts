@@ -9,12 +9,14 @@ import {
 import { applicationCommands } from "../../app/commands.js";
 import { icon, type IconName } from "../../core/icons.js";
 import { presentDialog, type DialogHandle } from "../../core/overlays.js";
-import { getLocale, subscribeLocale, t } from "../../i18n/locale.js";
+import { getLocale, setLocale, subscribeLocale, t } from "../../i18n/locale.js";
 import type { BootstrapData } from "../../lib/types.js";
 import { localizedBootstrapWorkspaceName } from "../../lib/bootstrap.js";
+import { formatShortcut } from "../../lib/platform.js";
 import { fuzzyMatch } from "../../lib/utils.js";
 import { workspaceStore } from "../../stores/workspace.js";
 import { workspaceDefinitions } from "../workspaces.js";
+import { openKeyboardShortcutsDialog } from "./shortcutsDialog.js";
 import type { WorkspaceLayoutCommands } from "./workspaceLayoutCommands.js";
 
 interface PaletteCommand {
@@ -23,6 +25,7 @@ interface PaletteCommand {
   group: string;
   keywords: string;
   icon: IconName;
+  shortcut?: string;
   run(): void;
 }
 
@@ -39,7 +42,7 @@ function commands(
       }
     });
   };
-  const workspaceCommands = workspaceDefinitions.map((definition) => ({
+  const workspaceCommands = workspaceDefinitions.map((definition, index) => ({
     id: `workspace-${definition.id}`,
     label:
       definition.id === "requests"
@@ -53,15 +56,18 @@ function commands(
         : t("palette.group.developerTools"),
     keywords: `${definition.keywords} ${t(definition.descriptionKey)}`,
     icon: definition.icon,
+    shortcut: formatShortcut(`Mod+${index + 1}`),
     run: () => state.setActiveView(definition.id),
   }));
+  const nextLocale = getLocale() === "tr" ? "en" : "tr";
   const output: PaletteCommand[] = [
     {
       id: "new-request",
       label: t("chrome.newRequest"),
       group: t("palette.group.create"),
-      keywords: "new request create",
+      keywords: "new request create yeni istek",
       icon: "plus",
+      shortcut: formatShortcut("Mod+T"),
       run: () =>
         applicationCommands.openRequestDraft({
           name: t("chrome.untitledRequest"),
@@ -84,7 +90,7 @@ function commands(
           ? t("palette.useLightTheme")
           : t("palette.useDarkTheme"),
       group: t("palette.group.appearance"),
-      keywords: "theme dark light appearance",
+      keywords: "theme dark light appearance tema koyu açık",
       icon: state.theme === "dark" ? "sun" : "moon",
       run: () =>
         workspaceStore
@@ -92,11 +98,38 @@ function commands(
           .setTheme(state.theme === "dark" ? "light" : "dark"),
     },
     {
+      id: "density",
+      label:
+        state.density === "comfortable"
+          ? t("palette.useCompactDensity")
+          : t("palette.useComfortableDensity"),
+      group: t("palette.group.appearance"),
+      keywords: "compact comfortable density kompakt rahat yoğunluk",
+      icon: state.density === "comfortable" ? "panel-left" : "panel-right",
+      run: () =>
+        workspaceStore
+          .getState()
+          .setDensity(
+            state.density === "comfortable" ? "compact" : "comfortable",
+          ),
+    },
+    {
+      id: "language",
+      label: t("palette.switchLanguage", {
+        language: nextLocale === "tr" ? "Türkçe" : "English",
+      }),
+      group: t("palette.group.appearance"),
+      keywords: "language locale turkish english dil türkçe ingilizce",
+      icon: "language",
+      run: () => setLocale(nextLocale),
+    },
+    {
       id: "sidebar",
       label: t("palette.toggleRequestPanel"),
       group: t("palette.group.appearance"),
-      keywords: "sidebar panel layout",
+      keywords: "sidebar panel layout kenar çubuğu",
       icon: "panel-left",
+      shortcut: formatShortcut("Mod+B"),
       run: () =>
         runRequestLayoutCommand(() => layoutCommands.togglePanel("left")),
     },
@@ -113,9 +146,18 @@ function commands(
       id: "reset-layout",
       label: t("palette.resetPanelLayout"),
       group: t("palette.group.appearance"),
-      keywords: "reset layout panels",
+      keywords: "reset layout panels düzeni sıfırla",
       icon: "refresh",
       run: () => runRequestLayoutCommand(() => layoutCommands.resetLayout()),
+    },
+    {
+      id: "keyboard-shortcuts",
+      label: t("palette.keyboardShortcuts"),
+      group: t("palette.group.navigate"),
+      keywords: "keyboard shortcuts hotkeys help klavye kısayolları yardım",
+      icon: "terminal",
+      shortcut: formatShortcut("Mod+/"),
+      run: () => openKeyboardShortcutsDialog(),
     },
   ];
   if (state.latestImportedSpec) {
@@ -207,6 +249,9 @@ export function mountCommandPalette(
                     <strong>${command.label}</strong>
                     <small>${command.group}</small>
                   </span>
+                  ${command.shortcut
+                    ? html`<kbd class="palette-shortcut">${command.shortcut}</kbd>`
+                    : ""}
                 </button>
               `,
             )}

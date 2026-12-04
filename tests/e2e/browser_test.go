@@ -220,6 +220,16 @@ func findChrome() (string, error) {
 			return path, nil
 		}
 	}
+	for _, candidate := range []string{
+		"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+		"/Applications/Chromium.app/Contents/MacOS/Chromium",
+		"/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+		"/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+	} {
+		if information, err := os.Stat(candidate); err == nil && information.Mode().IsRegular() {
+			return candidate, nil
+		}
+	}
 	return "", errors.New(
 		"Chrome/Chromium was not found; install it or set VALIDEX_E2E_CHROME",
 	)

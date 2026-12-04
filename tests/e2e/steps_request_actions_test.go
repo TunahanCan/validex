@@ -26,6 +26,7 @@ const (
 	requestActionCurl = "curl --request POST --url " +
 		"'https://api.example.test/orders?expand=items' " +
 		"--header 'X-E2E: request-actions' " +
+		"--header 'Content-Type: application/json' " +
 		"--data-raw '{\"sku\":\"SKU-1\",\"quantity\":2}'"
 )
 
@@ -121,6 +122,22 @@ func registerRequestActionSteps(
 		`^the override is gone and focus moves to the remaining variable value$`,
 		steps.secretOverrideIsGone,
 	)
+	context.Step(
+		`^I have a Local request URL with a resolved and missing variable$`,
+		steps.haveTemplatedLocalRequestURL,
+	)
+	context.Step(
+		`^the resolved URL variable exposes its value and remains editable$`,
+		steps.resolvedURLVariableExposesValueAndRemainsEditable,
+	)
+	context.Step(
+		`^I choose to create the missing URL variable$`,
+		steps.chooseCreateMissingURLVariable,
+	)
+	context.Step(
+		`^the Variables editor is prefilled for it and its value receives focus$`,
+		steps.missingURLVariableEditorIsPrefilled,
+	)
 
 	context.Step(`^I copy the response body$`, steps.copyResponseBody)
 	context.Step(
@@ -187,20 +204,28 @@ func registerRequestActionSteps(
 		steps.contextSecretWasRevealedAndRemasked,
 	)
 	context.Step(
-		`^I add an Authorization header from the context panel$`,
-		steps.addAuthorizationFromContext,
+		`^I configure Basic Auth with username "([^"]+)" and password "([^"]+)"$`,
+		steps.configureBasicAuth,
 	)
 	context.Step(
-		`^a disabled safe Authorization template is added and the replacement action has focus$`,
-		steps.authorizationTemplateIsSafeAndFocused,
+		`^Basic Auth is ready and its password remains masked$`,
+		steps.basicAuthIsReadyAndMasked,
 	)
 	context.Step(
 		`^I open request headers from the context panel$`,
 		steps.openHeadersFromContext,
 	)
 	context.Step(
-		`^the Headers request section is active and the context action keeps focus$`,
-		steps.headersSectionAndContextFocusAreActive,
+		`^the Headers request section shows one enabled Basic Authorization header and the context action keeps focus$`,
+		steps.headersSectionShowsBasicAuthAndContextFocus,
+	)
+	context.Step(
+		`^I replace the generated Basic header with a manual Bearer header$`,
+		steps.replaceBasicWithManualBearer,
+	)
+	context.Step(
+		`^the Auth panel identifies the manually edited Authorization header$`,
+		steps.authPanelIdentifiesManualHeader,
 	)
 
 	context.Step(
@@ -546,6 +571,84 @@ func (s *requestActionSteps) secretOverrideIsGone() error {
 	)
 }
 
+func (s *requestActionSteps) haveTemplatedLocalRequestURL() error {
+	if err := requestEnsureEditable(s.world); err != nil {
+		return err
+	}
+	if err := requestSetValue(s.world, `[data-environment]`, "local", true); err != nil {
+		return err
+	}
+	if err := requestSetValue(
+		s.world,
+		`[name="url"]`,
+		`{{baseUrl}}/orders/{{missingId}}`,
+		false,
+	); err != nil {
+		return err
+	}
+	if err := requestBlur(s.world, `[name="url"]`); err != nil {
+		return err
+	}
+	return requestWaitFor(
+		s.world,
+		`Boolean(
+			document.querySelector('[data-url-variable="baseUrl"][data-variable-state="resolved"]') &&
+			document.querySelector('[data-url-variable="missingId"][data-variable-state="missing"]')
+		)`,
+		"resolved and missing URL variable controls",
+	)
+}
+
+func (s *requestActionSteps) resolvedURLVariableExposesValueAndRemainsEditable() error {
+	const selector = `[data-url-variable="baseUrl"][data-variable-state="resolved"]`
+	if err := requestWaitFor(
+		s.world,
+		`document.querySelector(`+requestJSON(selector)+`)?.title === "http://localhost:8080"`,
+		"resolved URL variable hover value",
+	); err != nil {
+		return err
+	}
+	if err := requestClick(s.world, selector); err != nil {
+		return err
+	}
+	return requestWaitFor(
+		s.world,
+		`(() => {
+			const input = document.querySelector('[name="url"]');
+			return document.activeElement === input &&
+				input?.selectionStart === 0 &&
+				input?.selectionEnd === 11;
+		})()`,
+		"URL input focus and resolved token selection",
+	)
+}
+
+func (s *requestActionSteps) chooseCreateMissingURLVariable() error {
+	if err := requestBlur(s.world, `[name="url"]`); err != nil {
+		return err
+	}
+	const selector = `[data-url-variable="missingId"][data-action="create-missing-variable"]`
+	if err := requestWaitVisible(s.world, selector); err != nil {
+		return err
+	}
+	return requestClick(s.world, selector)
+}
+
+func (s *requestActionSteps) missingURLVariableEditorIsPrefilled() error {
+	return requestWaitFor(
+		s.world,
+		`(() => {
+			const section = document.querySelector('[data-request-section="variables"]');
+			const key = document.querySelector('[data-new-variable-key]');
+			const value = document.querySelector('[data-new-variable-value]');
+			return section?.getAttribute("aria-selected") === "true" &&
+				key?.value === "missingId" &&
+				document.activeElement === value;
+		})()`,
+		"prefilled missing variable editor and value focus",
+	)
+}
+
 func (s *requestActionSteps) copyResponseBody() error {
 	s.expectedClipboard = requestActionRichResponseField("body")
 	s.expectedFocusSelector = `[data-action="copy-response"]`
@@ -751,40 +854,61 @@ func (s *requestActionSteps) contextSecretWasRevealedAndRemasked() error {
 	)
 }
 
-func (s *requestActionSteps) addAuthorizationFromContext() error {
+func (s *requestActionSteps) configureBasicAuth(username, password string) error {
 	if err := requestClick(s.world, `[data-context-view="auth"]`); err != nil {
 		return err
 	}
 	if err := requestWaitVisible(
 		s.world,
-		`[data-action="add-authorization"]`,
+		`[data-auth-type]`,
 	); err != nil {
 		return err
 	}
-	return requestClick(s.world, `[data-action="add-authorization"]`)
+	if err := requestSetValue(s.world, `[data-auth-type]`, "basic", true); err != nil {
+		return err
+	}
+	if err := requestWaitVisible(
+		s.world,
+		`[data-basic-auth-field="username"]`,
+	); err != nil {
+		return err
+	}
+	if err := requestSetValue(
+		s.world,
+		`[data-basic-auth-field="username"]`,
+		username,
+		false,
+	); err != nil {
+		return err
+	}
+	return requestSetValue(
+		s.world,
+		`[data-basic-auth-field="password"]`,
+		password,
+		false,
+	)
 }
 
-func (s *requestActionSteps) authorizationTemplateIsSafeAndFocused() error {
+func (s *requestActionSteps) basicAuthIsReadyAndMasked() error {
 	return requestWaitFor(
 		s.world,
 		`(() => {
-			const rows = [...document.querySelectorAll("[data-header-row]")];
-			const row = rows.find((candidate) =>
-				candidate.querySelector('[data-header-field="key"]')?.value ===
-					"Authorization"
+			const username = document.querySelector(
+				'[data-basic-auth-field="username"]'
 			);
-			const value = row?.querySelector('[data-header-field="value"]');
-			const enabled = row?.querySelector('[data-header-field="enabled"]');
-			const section = document.querySelector(
-				'[data-request-section="headers"]'
+			const password = document.querySelector(
+				'[data-basic-auth-field="password"]'
 			);
-			const action = document.querySelector('[data-action="open-headers"]');
-			return value?.value === "Bearer " &&
-				enabled?.checked === false &&
-				section?.getAttribute("aria-selected") === "true" &&
-				document.activeElement === action;
+			const status = document.querySelector("[data-auth-heading-status]");
+			const ready = document.querySelector("[data-auth-ready]");
+			return username?.value === "api-user" &&
+				password?.value === "post-secret" &&
+				password?.type === "password" &&
+				status?.textContent?.trim() === "Ready" &&
+				ready?.hidden === false &&
+				document.activeElement === password;
 		})()`,
-		"safe Authorization template and replacement context focus",
+		"ready masked Basic Auth form",
 	)
 }
 
@@ -808,19 +932,82 @@ func (s *requestActionSteps) openHeadersFromContext() error {
 	return requestClick(s.world, `[data-action="open-headers"]`)
 }
 
-func (s *requestActionSteps) headersSectionAndContextFocusAreActive() error {
-	return requestWaitFor(
+func (s *requestActionSteps) headersSectionShowsBasicAuthAndContextFocus() error {
+	err := requestWaitFor(
 		s.world,
 		`(() => {
 			const section = document.querySelector(
 				'[data-request-section="headers"]'
 			);
 			const action = document.querySelector('[data-action="open-headers"]');
+			const authorizationRows = [...document.querySelectorAll("[data-header-row]")]
+				.filter((row) =>
+					row.querySelector('[data-header-field="key"]')?.value ===
+						"Authorization"
+				);
+			const value = authorizationRows[0]?.querySelector(
+				'[data-header-field="value"]'
+			)?.value;
+			const enabled = authorizationRows[0]?.querySelector(
+				'[data-header-field="enabled"]'
+			)?.checked;
 			return section?.getAttribute("aria-selected") === "true" &&
 				section?.getAttribute("data-state") === "active" &&
+				authorizationRows.length === 1 &&
+				enabled === true &&
+				value === "Basic YXBpLXVzZXI6cG9zdC1zZWNyZXQ=" &&
 				document.activeElement === action;
 		})()`,
-		"Headers section selection and context action focus",
+		"Headers section Basic Authorization value and context focus",
+	)
+	if err == nil {
+		return nil
+	}
+	var state map[string]any
+	if inspectErr := s.world.run(chromedp.Evaluate(
+		`(() => {
+			const section = document.querySelector('[data-request-section="headers"]');
+			const rows = [...document.querySelectorAll("[data-header-row]")];
+			return {
+				selected: section?.getAttribute("aria-selected"),
+				state: section?.getAttribute("data-state"),
+				rows: rows.map((row) => ({
+					key: row.querySelector('[data-header-field="key"]')?.value,
+					value: row.querySelector('[data-header-field="value"]')?.value,
+					enabled: row.querySelector('[data-header-field="enabled"]')?.checked,
+				})),
+				focus: document.activeElement?.getAttribute("data-action") ||
+					document.activeElement?.getAttribute("data-focus") ||
+					document.activeElement?.tagName,
+			};
+		})()`,
+		&state,
+	)); inspectErr != nil {
+		return fmt.Errorf("%w; inspect failed: %v", err, inspectErr)
+	}
+	return fmt.Errorf("%w; state: %#v", err, state)
+}
+
+func (s *requestActionSteps) replaceBasicWithManualBearer() error {
+	return requestSetValue(
+		s.world,
+		`[data-header-row] [data-header-field="value"]`,
+		"Bearer manual-token",
+		false,
+	)
+}
+
+func (s *requestActionSteps) authPanelIdentifiesManualHeader() error {
+	return requestWaitFor(
+		s.world,
+		`(() => {
+			const type = document.querySelector("[data-auth-type]");
+			const card = document.querySelector(".auth-context-card");
+			return type?.value === "header" &&
+				Boolean(card) &&
+				!document.querySelector('[data-basic-auth-field="password"]');
+		})()`,
+		"manual Authorization header classification",
 	)
 }
 
@@ -1520,7 +1707,8 @@ func requestActionChooseMenuItem(
 			`[...document.querySelectorAll(
 				'[role="menu"].native-menu [role="menuitem"]'
 			)].some((item) =>
-				item.textContent?.trim() === %s && !item.disabled
+				item.querySelector(':scope > span')?.textContent?.trim() === %s &&
+				!item.disabled
 			)`,
 			requestJSON(label),
 		),
@@ -1543,7 +1731,9 @@ func requestActionChooseMenuItem(
 		fmt.Sprintf(
 			`[...document.querySelectorAll(
 				'[role="menu"].native-menu [role="menuitem"]'
-			)].find((item) => item.textContent?.trim() === %s)
+			)].find((item) =>
+				item.querySelector(':scope > span')?.textContent?.trim() === %s
+			)
 				?.getAttribute("data-menu-index") || ""`,
 			requestJSON(label),
 		),

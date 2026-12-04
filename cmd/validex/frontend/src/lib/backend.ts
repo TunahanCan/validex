@@ -1,6 +1,4 @@
 import {
-  type ActuatorInspectInput,
-  type ActuatorInspectResult,
   type BootstrapData,
   type CollectionFileExportInput,
   type CollectionFileExportResult,
@@ -11,38 +9,51 @@ import {
   type CollectionRunResult,
   type ContractCheckInput,
   type ContractCheckResult,
-  type CoverageInput,
-  type CoverageResult,
-  type EnvironmentCompareInput,
-  type EnvironmentCompareResult,
+  type CryptoInput,
+  type CryptoResult,
   type ImportSpecResult,
-  type LogSearchResult,
+  type JWTVerificationInput,
+  type JWTVerificationResult,
+  type MCPCallInput,
+  type MCPCallResult,
+  type MCPInspectResult,
+  type MCPServerTarget,
   type MockRoute,
   type MockServerSnapshot,
   type NetworkInspectInput,
   type NetworkInspectResult,
   type OpenAPILintResult,
   type RequestInput,
+  type SafeAIBundleInput,
+  type SafeAIBundleResult,
   type SendResult,
   type SSEInput,
   type SSEResult,
-  type ThreadDumpResult,
+  type WebhookCatcherStatus,
+  type WebhookReplayInput,
+  type WebhookReplayResult,
+  type WebhookSampleResult,
+  type WebhookVerifyHMACInput,
+  type WebhookVerifyHMACResult,
 } from "./types.js";
 import {
-  normalizeActuatorInspectResult,
   normalizeContractCheckResult,
-  normalizeCoverageResult,
-  normalizeEnvironmentCompareResult,
   normalizeImportSpecResult,
-  normalizeLogSearchResult,
+  normalizeJWTVerificationResult,
   normalizeMockServerSnapshot,
   normalizeSendResult,
   normalizeSSEResult,
-  normalizeThreadDumpResult,
 } from "./bridge-contract.js";
 import { t } from "../i18n/locale.js";
 import type { TranslationKey } from "../i18n/messages.js";
 import { localizedBootstrapData } from "./bootstrap.js";
+import type { PerformancePlan } from "../features/performance/engine.js";
+import type {
+  PerformanceReportResult,
+  PerformanceSnapshotResult,
+  PerformanceStartResult,
+  PerformanceStopResult,
+} from "../features/performance/service.js";
 
 interface CanbridgeAPI {
   Bootstrap(): Promise<BootstrapData>;
@@ -69,25 +80,37 @@ interface CanbridgeAPI {
   ImportMockOpenAPI(): Promise<MockServerSnapshot>;
   RunSSE(input: SSEInput): Promise<SSEResult>;
   CancelToolOperation(operationID: string): Promise<boolean>;
-  InspectActuator(input: ActuatorInspectInput): Promise<ActuatorInspectResult>;
-  CompareEnvironments(
-    input: EnvironmentCompareInput,
-  ): Promise<EnvironmentCompareResult>;
-  AnalyzeThreadDump(input: { text: string }): Promise<ThreadDumpResult>;
-  SearchTraceLog(input: {
-    text: string;
-    query: string;
-    caseSensitive: boolean;
-  }): Promise<LogSearchResult>;
-  AnalyzeEndpointCoverage(input: CoverageInput): Promise<CoverageResult>;
+  InspectMCP(input: MCPServerTarget): Promise<MCPInspectResult>;
+  CallMCP(input: MCPCallInput): Promise<MCPCallResult>;
+  GetWebhookCatcher(): Promise<WebhookCatcherStatus>;
+  StartWebhookCatcher(input: { port: number }): Promise<WebhookCatcherStatus>;
+  StopWebhookCatcher(): Promise<WebhookCatcherStatus>;
+  ClearWebhookEvents(): Promise<WebhookCatcherStatus>;
+  SendSampleWebhook(input: {
+    provider: string;
+    secret?: string;
+  }): Promise<WebhookSampleResult>;
+  VerifyWebhookHMAC(
+    input: WebhookVerifyHMACInput,
+  ): Promise<WebhookVerifyHMACResult>;
+  ReplayWebhook(input: WebhookReplayInput): Promise<WebhookReplayResult>;
+  VerifyJWT(input: JWTVerificationInput): Promise<JWTVerificationResult>;
+  ComputeCrypto(input: CryptoInput): Promise<CryptoResult>;
+  BuildSafeAIBundle(input: SafeAIBundleInput): Promise<SafeAIBundleResult>;
   RunCollection(input: CollectionRunInput): Promise<CollectionRunResult>;
   AnalyzeNetwork(input: NetworkInspectInput): Promise<NetworkInspectResult>;
+  StartPerformanceRun(input: { plan: PerformancePlan }): Promise<PerformanceStartResult>;
+  GetPerformanceSnapshot(input: { runId: string }): Promise<PerformanceSnapshotResult>;
+  StopPerformanceRun(input: { runId: string }): Promise<PerformanceStopResult>;
+  GetPerformanceReport(input: { runId: string }): Promise<PerformanceReportResult>;
   LintOpenAPI(): Promise<OpenAPILintResult>;
 }
 
 interface DesktopAPI extends CanbridgeAPI {
   WriteClipboardText(value: string): Promise<boolean>;
 }
+
+declare const __VALIDEX_VERSION__: string | undefined;
 
 declare global {
   interface Window {
@@ -99,8 +122,12 @@ declare global {
 }
 
 function developmentBootstrap(): BootstrapData {
+  const version =
+    typeof __VALIDEX_VERSION__ === "string" && __VALIDEX_VERSION__.trim()
+      ? `${__VALIDEX_VERSION__.trim()}-dev`
+      : "dev";
   return {
-    appVersion: "0.2.0-dev",
+    appVersion: version,
     workspaceId: "validex-workspace",
     workspaceName: t("backend.bootstrap.workspaceName"),
     environments: [
@@ -336,85 +363,135 @@ export const backend = {
     return false;
   },
 
-  async inspectActuator(
-    input: ActuatorInspectInput,
-  ): Promise<ActuatorInspectResult> {
+  async inspectMCP(input: MCPServerTarget): Promise<MCPInspectResult> {
     const native = nativeBridge();
-    if (native) {
-      return normalizeActuatorInspectResult(
-        await native.InspectActuator(input),
-      );
-    }
+    if (native) return native.InspectMCP(input);
     return {
-      metrics: { capturedAt: "", metrics: {} },
-      deltas: [],
-      error: backendUnavailable("backend.feature.springActuatorDiagnostics"),
+      ok: false,
+      transport: input.transport,
+      durationMs: 0,
+      tools: [],
+      resources: [],
+      prompts: [],
+      transcript: [],
+      error: "Validex backend is unavailable",
     };
   },
 
-  async compareEnvironments(
-    input: EnvironmentCompareInput,
-  ): Promise<EnvironmentCompareResult> {
+  async callMCP(input: MCPCallInput): Promise<MCPCallResult> {
     const native = nativeBridge();
-    if (native) {
-      return normalizeEnvironmentCompareResult(
-        await native.CompareEnvironments(input),
-      );
-    }
+    if (native) return native.CallMCP(input);
     return {
-      method: input.method,
-      path: input.path,
-      responses: [],
-      comparisons: [],
-      error: backendUnavailable("backend.feature.environmentComparison"),
+      ok: false,
+      kind: input.kind,
+      target: input.name || input.uri || "",
+      durationMs: 0,
+      transcript: [],
+      error: "Validex backend is unavailable",
     };
   },
 
-  async analyzeThreadDump(input: { text: string }): Promise<ThreadDumpResult> {
+  async getWebhookCatcher(): Promise<WebhookCatcherStatus> {
     const native = nativeBridge();
-    if (native) {
-      return normalizeThreadDumpResult(await native.AnalyzeThreadDump(input));
-    }
+    if (native) return native.GetWebhookCatcher();
+    return { running: false, port: 0, totalCount: 0, events: [] };
+  },
+
+  async startWebhookCatcher(port = 0): Promise<WebhookCatcherStatus> {
+    const native = nativeBridge();
+    if (native) return native.StartWebhookCatcher({ port });
     return {
-      threadCount: 0,
-      stateCounts: {},
-      deadlockDetected: false,
-      truncated: false,
-      error: backendUnavailable("backend.feature.threadDumpAnalyzer"),
+      running: false,
+      port: 0,
+      totalCount: 0,
+      events: [],
+      error: "Validex backend is unavailable",
     };
   },
 
-  async searchTraceLog(input: {
-    text: string;
-    query: string;
-    caseSensitive: boolean;
-  }): Promise<LogSearchResult> {
+  async stopWebhookCatcher(): Promise<WebhookCatcherStatus> {
     const native = nativeBridge();
-    if (native) {
-      return normalizeLogSearchResult(await native.SearchTraceLog(input));
-    }
+    if (native) return native.StopWebhookCatcher();
+    return { running: false, port: 0, totalCount: 0, events: [] };
+  },
+
+  async clearWebhookEvents(): Promise<WebhookCatcherStatus> {
+    const native = nativeBridge();
+    if (native) return native.ClearWebhookEvents();
+    return { running: false, port: 0, totalCount: 0, events: [] };
+  },
+
+  async sendSampleWebhook(
+    provider: string,
+    secret?: string,
+  ): Promise<WebhookSampleResult> {
+    const native = nativeBridge();
+    if (native) return native.SendSampleWebhook({ provider, secret });
+    return { ok: false, error: "Validex backend is unavailable" };
+  },
+
+  async verifyWebhookHMAC(
+    input: WebhookVerifyHMACInput,
+  ): Promise<WebhookVerifyHMACResult> {
+    const native = nativeBridge();
+    if (native) return native.VerifyWebhookHMAC(input);
     return {
-      query: input.query,
-      matches: [],
-      scannedLines: 0,
-      truncated: false,
-      error: backendUnavailable("backend.feature.traceLogSearch"),
+      valid: false,
+      algorithm: input.algorithm || "sha256",
+      encoding: input.encoding || "hex",
+      expected: "",
+      provided: input.signature,
+      error: "Validex backend is unavailable",
     };
   },
 
-  async analyzeEndpointCoverage(input: CoverageInput): Promise<CoverageResult> {
+  async replayWebhook(input: WebhookReplayInput): Promise<WebhookReplayResult> {
     const native = nativeBridge();
-    if (native) {
-      return normalizeCoverageResult(
-        await native.AnalyzeEndpointCoverage(input),
-      );
-    }
+    if (native) return native.ReplayWebhook(input);
     return {
-      totalKnown: input.known.length,
-      covered: 0,
-      coveragePercent: 0,
-      endpoints: [],
-      error: backendUnavailable("backend.feature.endpointCoverage"),
+      ok: false,
+      targetUrl: input.targetUrl,
+      count: input.count || 1,
+      idempotentConsistent: false,
+      attempts: [],
+      error: "Validex backend is unavailable",
+    };
+  },
+
+  async verifyJWT(input: JWTVerificationInput): Promise<JWTVerificationResult> {
+    const native = nativeBridge();
+    if (native) return normalizeJWTVerificationResult(await native.VerifyJWT(input));
+    return {
+      status: "failed",
+      signatureVerified: false,
+      claimsMatched: false,
+      findings: [],
+      error: backendUnavailable("backend.feature.jwtVerification"),
+    };
+  },
+
+  async computeCrypto(input: CryptoInput): Promise<CryptoResult> {
+    const native = nativeBridge();
+    if (native) return native.ComputeCrypto(input);
+    return {
+      ok: false,
+      operation: input.operation,
+      output: "",
+      error: "Validex backend is unavailable",
+    };
+  },
+
+  async buildSafeAIBundle(
+    input: SafeAIBundleInput,
+  ): Promise<SafeAIBundleResult> {
+    const native = nativeBridge();
+    if (native) return native.BuildSafeAIBundle(input);
+    return {
+      ok: false,
+      redactedText: input.rawText,
+      markdown: input.rawText,
+      totalMasked: 0,
+      hits: [],
     };
   },
 
@@ -430,6 +507,39 @@ export const backend = {
     const native = nativeBridge();
     if (native) return native.AnalyzeNetwork(input);
     return { error: backendUnavailable("backend.feature.networkAnalysis") };
+  },
+
+  async startPerformanceRun(
+    plan: PerformancePlan,
+  ): Promise<PerformanceStartResult> {
+    const native = nativeBridge();
+    if (native?.StartPerformanceRun) return native.StartPerformanceRun({ plan });
+    return { error: backendUnavailable("backend.feature.performanceTesting") };
+  },
+
+  async getPerformanceSnapshot(
+    runId: string,
+  ): Promise<PerformanceSnapshotResult> {
+    const native = nativeBridge();
+    if (native?.GetPerformanceSnapshot) {
+      return native.GetPerformanceSnapshot({ runId });
+    }
+    return { error: backendUnavailable("backend.feature.performanceTesting") };
+  },
+
+  async stopPerformanceRun(runId: string): Promise<PerformanceStopResult> {
+    const native = nativeBridge();
+    if (native?.StopPerformanceRun) return native.StopPerformanceRun({ runId });
+    return {
+      stopped: false,
+      error: backendUnavailable("backend.feature.performanceTesting"),
+    };
+  },
+
+  async getPerformanceReport(runId: string): Promise<PerformanceReportResult> {
+    const native = nativeBridge();
+    if (native?.GetPerformanceReport) return native.GetPerformanceReport({ runId });
+    return { error: backendUnavailable("backend.feature.performanceTesting") };
   },
 
   async lintOpenAPI(): Promise<OpenAPILintResult> {

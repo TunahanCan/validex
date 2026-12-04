@@ -98,6 +98,12 @@ func TestExecuteDispatchAndUsage(t *testing.T) {
 			wantStdout: "--variables PATH",
 		},
 		{
+			name:       "performance help",
+			args:       []string{"perf", "--help"},
+			wantCode:   exitSuccess,
+			wantStdout: "perf validate",
+		},
+		{
 			name:       "unknown flag",
 			args:       []string{"lint", "--wat"},
 			wantCode:   exitUsage,

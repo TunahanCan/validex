@@ -112,6 +112,44 @@ func TestInvocationRuntimeKeepsCancellationAdmissionIndependent(t *testing.T) {
 	closeInvocationRuntime(t, runtime)
 }
 
+func TestInvocationRuntimeBoundsLargeReportCallsIndependently(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	responses := make(chan InvocationResponse, 2)
+	runtime, err := newInvocationRuntime(
+		context.Background(),
+		NewBridge(),
+		func(response InvocationResponse) { responses <- response },
+		invocationRuntimeConfig{
+			largeResultLimits: invocationAdmissionLimits{maxCalls: 1, maxBytes: 64},
+			invoke: func(method string, _ string) (any, error) {
+				if method == bridgeMethodGetPerformanceReport {
+					close(started)
+					<-release
+				}
+				return method, nil
+			},
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := runtime.Dispatch(Invocation{ID: "report-1", Method: bridgeMethodGetPerformanceReport, Arguments: `[{"runId":"one"}]`}); err != nil {
+		t.Fatal(err)
+	}
+	waitForSignal(t, started, "large report invocation")
+	if err := runtime.Dispatch(Invocation{ID: "report-2", Method: bridgeMethodGetPerformanceReport, Arguments: `[{"runId":"two"}]`}); err == nil || !strings.Contains(err.Error(), "large-result lane is full") {
+		t.Fatalf("large report overflow error = %v", err)
+	}
+	if err := runtime.Dispatch(Invocation{ID: "normal", Method: bridgeMethodBootstrap, Arguments: `[]`}); err != nil {
+		t.Fatalf("normal lane was blocked by large result: %v", err)
+	}
+	close(release)
+	waitForInvocationResponse(t, responses)
+	waitForInvocationResponse(t, responses)
+	closeInvocationRuntime(t, runtime)
+}
+
 func TestInvocationRuntimeSerializesCollectionCallsAndReturnsBusyResult(
 	t *testing.T,
 ) {

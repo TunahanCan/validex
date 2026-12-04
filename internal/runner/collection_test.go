@@ -57,7 +57,7 @@ func TestParseCollectionDecodesStableJSONModelAndPreservesNumbers(t *testing.T) 
 	}
 }
 
-func TestParseCollectionV2PreservesOrderedHeadersAndLiteralValues(t *testing.T) {
+func TestParseCollectionV2PreservesHeadersAndRequestTransportSettings(t *testing.T) {
 	t.Parallel()
 	data := []byte(`{
 		"version": 2,
@@ -67,6 +67,7 @@ func TestParseCollectionV2PreservesOrderedHeadersAndLiteralValues(t *testing.T) 
 			"method": "POST",
 			"url": "https://example.test/items?template={{name}}",
 			"literalValues": true,
+			"insecureSkipVerify": true,
 			"headers": [
 				{"enabled": true, "key": "X-Repeated", "value": "{{first}}"},
 				{"enabled": false, "key": "", "value": ""},
@@ -81,7 +82,8 @@ func TestParseCollectionV2PreservesOrderedHeadersAndLiteralValues(t *testing.T) 
 		t.Fatalf("ParseCollection() error = %v", err)
 	}
 	request := collection.Requests[0]
-	if !request.LiteralValues || len(request.Headers) != 3 {
+	if !request.LiteralValues || !request.InsecureSkipVerify ||
+		len(request.Headers) != 3 {
 		t.Fatalf("request = %#v", request)
 	}
 	prepared, err := prepareRequest(
@@ -96,13 +98,151 @@ func TestParseCollectionV2PreservesOrderedHeadersAndLiteralValues(t *testing.T) 
 		t.Fatalf("prepareRequest() error = %v", err)
 	}
 	if prepared.URL != request.URL ||
+		!prepared.InsecureSkipVerify ||
 		string(prepared.Body) != request.Body ||
-		len(prepared.Headers) != 2 ||
+		len(prepared.Headers) != 3 ||
 		prepared.Headers[0].Name != "X-Repeated" ||
 		prepared.Headers[0].Value != "{{first}}" ||
 		prepared.Headers[1].Name != "x-repeated" ||
-		prepared.Headers[1].Value != "{{second}}" {
+		prepared.Headers[1].Value != "{{second}}" ||
+		prepared.Headers[2].Name != "Content-Type" ||
+		prepared.Headers[2].Value != "application/json" {
 		t.Fatalf("prepared request = %#v, body %q", prepared, prepared.Body)
+	}
+}
+
+func TestPrepareRequestDefaultsContentTypeForResolvedJSONBodies(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name            string
+		request         Request
+		variables       map[string]string
+		wantBody        string
+		wantContentType string
+		wantCount       int
+	}{
+		{
+			name: "JSON object",
+			request: Request{
+				Method: "POST",
+				Body:   `{"ready":true}`,
+			},
+			wantBody:        `{"ready":true}`,
+			wantContentType: "application/json",
+			wantCount:       1,
+		},
+		{
+			name: "JSON scalar",
+			request: Request{
+				Method: "POST",
+				Body:   "null",
+			},
+			wantBody:        "null",
+			wantContentType: "application/json",
+			wantCount:       1,
+		},
+		{
+			name: "resolved JSON template",
+			request: Request{
+				Method: "POST",
+				Body:   `{"ready":{{state}}}`,
+			},
+			variables:       map[string]string{"state": "true"},
+			wantBody:        `{"ready":true}`,
+			wantContentType: "application/json",
+			wantCount:       1,
+		},
+		{
+			name: "explicit mixed case Content-Type",
+			request: Request{
+				Method: "POST",
+				Body:   `{"ready":true}`,
+				Headers: []Header{{
+					Enabled: true,
+					Key:     "cOnTeNt-TyPe",
+					Value:   "application/problem+json",
+				}},
+			},
+			wantBody:        `{"ready":true}`,
+			wantContentType: "application/problem+json",
+			wantCount:       1,
+		},
+		{
+			name: "disabled Content-Type suppresses default",
+			request: Request{
+				Method: "POST",
+				Body:   `{"ready":true}`,
+				Headers: []Header{{
+					Enabled: false,
+					Key:     " Content-Type ",
+					Value:   "application/json",
+				}},
+			},
+			wantBody: `{"ready":true}`,
+		},
+		{
+			name: "invalid JSON remains untyped",
+			request: Request{
+				Method: "POST",
+				Body:   `{"ready":`,
+			},
+			wantBody: `{"ready":`,
+		},
+		{
+			name: "empty body remains untyped",
+			request: Request{
+				Method: "POST",
+			},
+		},
+		{
+			name: "body-disallowed method remains untyped",
+			request: Request{
+				Method: "TRACE",
+				Body:   `{"ready":true}`,
+			},
+		},
+	}
+
+	for _, test := range tests {
+		test := test
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			request := test.request
+			request.URL = "https://example.test/items"
+			prepared, err := prepareRequest(
+				request,
+				test.variables,
+				DefaultLimits(),
+			)
+			if err != nil {
+				t.Fatalf("prepareRequest() error = %v", err)
+			}
+			if got := string(prepared.Body); got != test.wantBody {
+				t.Fatalf("body = %q, want %q", got, test.wantBody)
+			}
+			contentTypes := make([]string, 0, 1)
+			for _, header := range prepared.Headers {
+				if strings.EqualFold(header.Name, "Content-Type") {
+					contentTypes = append(contentTypes, header.Value)
+				}
+			}
+			if len(contentTypes) != test.wantCount {
+				t.Fatalf(
+					"Content-Type values = %#v, want count %d",
+					contentTypes,
+					test.wantCount,
+				)
+			}
+			if test.wantCount > 0 &&
+				contentTypes[0] != test.wantContentType {
+				t.Fatalf(
+					"Content-Type = %q, want %q",
+					contentTypes[0],
+					test.wantContentType,
+				)
+			}
+		})
 	}
 }
 

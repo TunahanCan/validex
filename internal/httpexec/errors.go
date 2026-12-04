@@ -13,6 +13,7 @@ var (
 	ErrUnsupportedContentEncoding = errors.New("HTTP response content encoding is unsupported")
 	ErrTooManyContentEncodings    = errors.New("HTTP response has too many content encodings")
 	ErrResponseDecodeFailed       = errors.New("HTTP response content decoding failed")
+	ErrInsecureTLSUnsupported     = errors.New("HTTP transport cannot disable TLS certificate verification")
 )
 
 // HeaderErrorReason is a stable machine-readable request validation result.

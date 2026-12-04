@@ -56,6 +56,9 @@ type Options struct {
 	RedirectPolicy         RedirectPolicy
 	SuppressDefaultAgent   bool
 	DisableContentDecoding bool
+	// InsecureSkipVerify disables server certificate and hostname validation.
+	// It is an explicit per-request opt-in intended for trusted test systems.
+	InsecureSkipVerify bool
 }
 
 // ExecutorConfig controls resources owned by an Executor. An injected client

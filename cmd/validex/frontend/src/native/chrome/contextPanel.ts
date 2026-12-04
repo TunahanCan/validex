@@ -7,13 +7,21 @@ import {
 } from "../../core/dom.js";
 import { applicationCommands } from "../../app/commands.js";
 import { icon } from "../../core/icons.js";
+import {
+  authorizationKind,
+  basicAuthorizationValue,
+  isValidBasicAuthUsername,
+  parseBasicAuthorizationValue,
+  type BasicAuthCredentials,
+} from "../../features/requests/model/basicAuth.js";
 import { subscribeLocale, t } from "../../i18n/locale.js";
 import {
   isMaskedSecretValue,
   isSecretKey,
 } from "../../lib/secrets.js";
+import { templateVariableReferences } from "../../lib/templateVariables.js";
 import type { BootstrapData, RequestTab } from "../../lib/types.js";
-import { localizedBootstrapEnvironmentName } from "../../lib/bootstrap.js";
+import { resolveWorkspaceVariables } from "../../lib/environments.js";
 import { workspaceStore } from "../../stores/workspace.js";
 import { copyText } from "../clipboard.js";
 
@@ -25,10 +33,8 @@ function hasMissingVariables(
   value: string,
   variables: Record<string, string>,
 ): boolean {
-  for (const match of value.matchAll(
-    /\{\{\s*([A-Za-z_][A-Za-z0-9_.-]*)\s*}}/g,
-  )) {
-    const candidate = variables[match[1]];
+  for (const { key } of templateVariableReferences(value)) {
+    const candidate = variables[key];
     if (!candidate || isMaskedSecretValue(candidate)) return true;
   }
   return false;
@@ -39,6 +45,16 @@ function activeRequestTab(): RequestTab | undefined {
   return state.tabs.find((tab) => tab.id === state.activeTabID);
 }
 
+function authorizationHeaders(
+  tab: RequestTab | undefined,
+): RequestTab["headers"] {
+  return (
+    tab?.headers.filter(
+      (header) => header.key.trim().toLowerCase() === "authorization",
+    ) ?? []
+  );
+}
+
 export function mountContextPanel(
   root: HTMLElement,
   bootstrap: BootstrapData,
@@ -47,12 +63,71 @@ export function mountContextPanel(
   let disposed = false;
   let activeView: ContextView = "variables";
   let showSecrets = false;
+  let showBasicPassword = false;
+  let basicDraft:
+    | (BasicAuthCredentials & { tabID: string })
+    | undefined;
+  let updatingAuthHeader = false;
   let copyResult: "success" | "error" | undefined;
   let copyResultTimer: number | undefined;
 
+  const replaceAuthorizationHeader = (
+    tab: RequestTab,
+    next:
+      | Omit<RequestTab["headers"][number], "id">
+      | undefined,
+  ): void => {
+    const existing = authorizationHeaders(tab)[0];
+    const headers = tab.headers.filter(
+      (header) => header.key.trim().toLowerCase() !== "authorization",
+    );
+    if (next) {
+      const replacement = {
+        id: existing?.id ?? `header-authorization-${crypto.randomUUID()}`,
+        ...next,
+      };
+      const index = existing
+        ? tab.headers.findIndex((header) => header.id === existing.id)
+        : headers.length;
+      headers.splice(Math.min(index, headers.length), 0, replacement);
+    }
+    updatingAuthHeader = true;
+    try {
+      workspaceStore.getState().updateTab(tab.id, {
+        headers,
+        dirty: true,
+        error: false,
+        userError: undefined,
+      });
+    } finally {
+      updatingAuthHeader = false;
+    }
+  };
+
+  const writeBasicAuth = (
+    tab: RequestTab,
+    credentials: BasicAuthCredentials,
+  ): void => {
+    basicDraft = { tabID: tab.id, ...credentials };
+    replaceAuthorizationHeader(tab, {
+      enabled: isValidBasicAuthUsername(credentials.username),
+      key: "Authorization",
+      value: basicAuthorizationValue(credentials),
+      description: t("context.basicAuthGenerated"),
+      source: "Generated",
+    });
+  };
+
   const maskSensitiveContext = (): void => {
-    if (!showSecrets && copyResult === undefined) return;
+    if (
+      !showSecrets &&
+      !showBasicPassword &&
+      copyResult === undefined
+    ) {
+      return;
+    }
     showSecrets = false;
+    showBasicPassword = false;
     copyResult = undefined;
     if (copyResultTimer !== undefined) {
       window.clearTimeout(copyResultTimer);
@@ -65,33 +140,52 @@ export function mountContextPanel(
     if (disposed) return;
     const state = workspaceStore.getState();
     const currentTab = state.tabs.find((tab) => tab.id === state.activeTabID);
-    const environment =
-      bootstrap.environments.find(
-        (item) => item.id === state.activeEnvironmentID,
-      ) ?? bootstrap.environments[0];
-    const variables = {
-      ...(environment?.variables ?? {}),
-      ...(environment ? state.environmentVariables[environment.id] : {}),
-    };
+    const resolvedVars = resolveWorkspaceVariables(bootstrap, state);
+    const variables = resolvedVars.values;
     const variableEntries = Object.entries(variables);
     const hasSecrets = variableEntries.some(([key]) => isSecretKey(key));
-    const authorizationHeader = currentTab?.headers.find(
-      (header) => header.key.trim().toLowerCase() === "authorization",
-    );
-    const authorizationValue = authorizationHeader?.value.trim() ?? "";
+    const authHeaders = authorizationHeaders(currentTab);
+    const enabledAuthHeaders = authHeaders.filter((header) => header.enabled);
+    const authHeader = enabledAuthHeaders[0] ?? authHeaders[0];
+    const currentAuthKind = authorizationKind(currentTab?.headers ?? []);
+    const decodedBasic =
+      currentAuthKind === "basic"
+        ? parseBasicAuthorizationValue(authHeader?.value ?? "")
+        : undefined;
+    if (
+      currentTab &&
+      currentAuthKind === "basic" &&
+      basicDraft?.tabID !== currentTab.id
+    ) {
+      basicDraft = {
+        tabID: currentTab.id,
+        username: decodedBasic?.username ?? "",
+        password: decodedBasic?.password ?? "",
+      };
+    } else if (!currentTab || currentAuthKind !== "basic") {
+      basicDraft = undefined;
+    }
+    const basicCredentials =
+      basicDraft?.tabID === currentTab?.id
+        ? basicDraft
+        : decodedBasic;
+    const authorizationValue = authHeader?.value.trim() ?? "";
     const authorizationReady = Boolean(
-        authorizationHeader?.enabled &&
-        authorizationValue &&
-        authorizationValue.toLowerCase() !== "bearer" &&
-        !hasMissingVariables(authorizationHeader.value, variables),
+      enabledAuthHeaders.length === 1 &&
+        authHeader?.enabled &&
+        (currentAuthKind === "basic"
+          ? isValidBasicAuthUsername(basicCredentials?.username ?? "")
+          : authorizationValue &&
+            authorizationValue.toLowerCase() !== "bearer" &&
+            !hasMissingVariables(authHeader.value, variables)),
     );
     const authorizationStatus = !currentTab
       ? t("context.noActiveRequest")
       : authorizationReady
         ? t("context.ready")
-        : authorizationHeader?.enabled
+        : authHeader?.enabled
           ? t("context.authorizationMissing")
-          : authorizationHeader
+          : authHeader
             ? t("context.authorizationDisabled")
             : t("context.noAuth");
     const focused =
@@ -150,9 +244,9 @@ export function mountContextPanel(
                 <div>
                   <span>${t("context.activeEnvironment")}</span>
                   <strong>
-                    ${!environment || environment.id === "none"
+                    ${resolvedVars.environmentID === "none"
                       ? t("chrome.noEnvironment")
-                      : localizedBootstrapEnvironmentName(environment)}
+                      : resolvedVars.environmentName}
                   </strong>
                 </div>
               </div>
@@ -263,15 +357,15 @@ export function mountContextPanel(
               <div class="context-heading">
                 <div>
                   <span>${t("context.requestAuth")}</span>
-                  <strong>${authorizationStatus}</strong>
+                  <strong data-auth-heading-status>${authorizationStatus}</strong>
                 </div>
-                ${authorizationReady
-                  ? html`
-                      <span class="auth-status ready">
-                        ${icon("check", 12)} ${t("context.ready")}
-                      </span>
-                    `
-                  : ""}
+                <span
+                  class="auth-status ready"
+                  data-auth-ready
+                  ${authorizationReady ? "" : "hidden"}
+                >
+                  ${icon("check", 12)} ${t("context.ready")}
+                </span>
               </div>
 
               ${!currentTab
@@ -290,51 +384,169 @@ export function mountContextPanel(
                       ${icon("plus", 14)} ${t("chrome.newRequest")}
                     </button>
                   `
-                : authorizationHeader
-                ? html`
-                    <div class="auth-context-card">
-                      ${icon(authorizationReady ? "check" : "warning", 18)}
-                      <div>
-                        <strong>${t("context.authorizationHeader")}</strong>
-                        <span>
-                          ${authorizationHeader.enabled
-                            ? authorizationReady
-                              ? t("context.authEnabledHidden")
-                              : t("context.authEnabledIncomplete")
-                            : t("context.authDisabledNotSent")}
-                        </span>
-                        <code>••••••••••••••••</code>
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      class="button auth-context-action"
-                      data-action="open-headers"
-                      data-focus="auth-action"
-                    >
-                      ${t("context.editInHeaders")}
-                    </button>
-                    <p class="context-note">
-                      ${t("context.secretNotShown")}
-                    </p>
-                  `
                 : html`
-                    <div class="auth-empty-state">
-                      ${icon("warning", 20)}
-                      <strong>${t("context.noAuth")}</strong>
-                      <span>${t("context.noAuthDescription")}</span>
-                    </div>
-                    <button
-                      type="button"
-                      class="button primary auth-context-action"
-                      data-action="add-authorization"
-                      data-focus="auth-action"
-                    >
-                      ${t("context.addAuthorization")}
-                    </button>
-                    <p class="context-note">
-                      ${t("context.authorizationOptIn")}
-                    </p>
+                    <label class="auth-type-field">
+                      <span>${t("context.authType")}</span>
+                      <select
+                        data-auth-type
+                        data-focus="auth-type"
+                        aria-label="${t("context.authType")}"
+                      >
+                        <option
+                          value="none"
+                          ${currentAuthKind === "none" ? "selected" : ""}
+                        >
+                          ${t("context.authTypeNone")}
+                        </option>
+                        <option
+                          value="basic"
+                          ${currentAuthKind === "basic" ? "selected" : ""}
+                        >
+                          ${t("context.authTypeBasic")}
+                        </option>
+                        ${currentAuthKind === "header"
+                          ? html`
+                              <option value="header" selected>
+                                ${t("context.authTypeHeader")}
+                              </option>
+                            `
+                          : ""}
+                      </select>
+                    </label>
+
+                    ${currentAuthKind === "basic"
+                      ? html`
+                          <div class="basic-auth-form">
+                            <label class="auth-field">
+                              <span>${t("context.basicUsername")}</span>
+                              <input
+                                type="text"
+                                data-basic-auth-field="username"
+                                data-focus="basic-auth-username"
+                                value="${basicCredentials?.username ?? ""}"
+                                maxlength="1024"
+                                autocomplete="off"
+                                autocapitalize="off"
+                                spellcheck="false"
+                                aria-invalid="${isValidBasicAuthUsername(
+                                  basicCredentials?.username ?? "",
+                                )
+                                  ? "false"
+                                  : "true"}"
+                                placeholder="${t(
+                                  "context.basicUsernamePlaceholder",
+                                )}"
+                              />
+                            </label>
+                            <p
+                              class="auth-field-error"
+                              data-basic-username-error
+                              role="alert"
+                              ${(basicCredentials?.username ?? "").includes(":")
+                                ? ""
+                                : "hidden"}
+                            >
+                              ${t("context.basicUsernameInvalid")}
+                            </p>
+                            <label class="auth-field">
+                              <span>${t("context.basicPassword")}</span>
+                              <span class="auth-password-control">
+                                <input
+                                  type="${showBasicPassword
+                                    ? "text"
+                                    : "password"}"
+                                  data-basic-auth-field="password"
+                                  data-focus="basic-auth-password"
+                                  value="${basicCredentials?.password ?? ""}"
+                                  maxlength="4096"
+                                  autocomplete="off"
+                                  spellcheck="false"
+                                  placeholder="${t(
+                                    "context.basicPasswordPlaceholder",
+                                  )}"
+                                />
+                                <button
+                                  type="button"
+                                  class="icon-button"
+                                  data-action="toggle-basic-password"
+                                  data-focus="toggle-basic-password"
+                                  aria-pressed="${showBasicPassword
+                                    ? "true"
+                                    : "false"}"
+                                  aria-label="${t(
+                                    showBasicPassword
+                                      ? "context.hideBasicPassword"
+                                      : "context.showBasicPassword",
+                                  )}"
+                                  title="${t(
+                                    showBasicPassword
+                                      ? "context.hideBasicPassword"
+                                      : "context.showBasicPassword",
+                                  )}"
+                                >
+                                  ${icon(
+                                    showBasicPassword ? "eye-off" : "eye",
+                                    14,
+                                  )}
+                                </button>
+                              </span>
+                            </label>
+                          </div>
+                          <p class="context-note auth-security-note">
+                            ${icon("info", 13)}
+                            <span>${t("context.basicSessionOnly")}</span>
+                          </p>
+                          <button
+                            type="button"
+                            class="button auth-context-action"
+                            data-action="open-headers"
+                            data-focus="auth-action"
+                          >
+                            ${t("context.editInHeaders")}
+                          </button>
+                        `
+                      : currentAuthKind === "header"
+                        ? html`
+                            <div class="auth-context-card">
+                              ${icon(
+                                authorizationReady ? "check" : "warning",
+                                18,
+                              )}
+                              <div>
+                                <strong>
+                                  ${t("context.authorizationHeader")}
+                                </strong>
+                                <span>
+                                  ${authHeader?.enabled
+                                    ? authorizationReady
+                                      ? t("context.authEnabledHidden")
+                                      : t(
+                                          "context.authEnabledIncomplete",
+                                        )
+                                    : t("context.authDisabledNotSent")}
+                                </span>
+                                <code>••••••••••••••••</code>
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              class="button auth-context-action"
+                              data-action="open-headers"
+                              data-focus="auth-action"
+                            >
+                              ${t("context.editInHeaders")}
+                            </button>
+                            <p class="context-note">
+                              ${t("context.secretNotShown")}
+                            </p>
+                          `
+                        : html`
+                            <div class="auth-empty-state">
+                              ${icon("warning", 20)}
+                              <strong>${t("context.noAuth")}</strong>
+                              <span>${t("context.noAuthDescription")}</span>
+                            </div>
+                          `}
                   `}
             </section>
           </div>
@@ -362,6 +574,77 @@ export function mountContextPanel(
     }
   };
 
+  lifecycle.listen(root, "input", (event) => {
+    const input = event.target;
+    if (
+      !(input instanceof HTMLInputElement) ||
+      !input.dataset.basicAuthField
+    ) {
+      return;
+    }
+    const tab = activeRequestTab();
+    if (!tab || authorizationKind(tab.headers) !== "basic") return;
+    const username =
+      root.querySelector<HTMLInputElement>(
+        '[data-basic-auth-field="username"]',
+      )?.value ?? "";
+    const password =
+      root.querySelector<HTMLInputElement>(
+        '[data-basic-auth-field="password"]',
+      )?.value ?? "";
+    writeBasicAuth(tab, { username, password });
+    const usernameInput = root.querySelector<HTMLInputElement>(
+      '[data-basic-auth-field="username"]',
+    );
+    usernameInput?.setAttribute(
+      "aria-invalid",
+      isValidBasicAuthUsername(username) ? "false" : "true",
+    );
+    const ready = isValidBasicAuthUsername(username);
+    const status = root.querySelector<HTMLElement>(
+      "[data-auth-heading-status]",
+    );
+    if (status) {
+      status.textContent = t(
+        ready ? "context.ready" : "context.authorizationMissing",
+      );
+    }
+    const readyBadge = root.querySelector<HTMLElement>("[data-auth-ready]");
+    if (readyBadge) readyBadge.hidden = !ready;
+    const usernameError = root.querySelector<HTMLElement>(
+      "[data-basic-username-error]",
+    );
+    if (usernameError) usernameError.hidden = !username.includes(":");
+  });
+
+  lifecycle.listen(root, "change", (event) => {
+    const select = event.target;
+    if (
+      !(select instanceof HTMLSelectElement) ||
+      !select.hasAttribute("data-auth-type")
+    ) {
+      return;
+    }
+    const tab = activeRequestTab();
+    if (!tab) return;
+    if (select.value === "none") {
+      basicDraft = undefined;
+      showBasicPassword = false;
+      replaceAuthorizationHeader(tab, undefined);
+    } else if (select.value === "basic") {
+      showBasicPassword = false;
+      writeBasicAuth(tab, { username: "", password: "" });
+    }
+    render();
+    root
+      .querySelector<HTMLElement>(
+        select.value === "basic"
+          ? '[data-basic-auth-field="username"]'
+          : "[data-auth-type]",
+      )
+      ?.focus({ preventScroll: true });
+  });
+
   lifecycle.listen(root, "click", async (event) => {
     const viewTarget = eventElement<HTMLElement>(event, "[data-context-view]");
     const view = viewTarget?.dataset.contextView as ContextView | undefined;
@@ -379,18 +662,21 @@ export function mountContextPanel(
       render();
       return;
     }
+    if (action === "toggle-basic-password") {
+      showBasicPassword = !showBasicPassword;
+      render();
+      root
+        .querySelector<HTMLInputElement>(
+          '[data-basic-auth-field="password"]',
+        )
+        ?.focus({ preventScroll: true });
+      return;
+    }
     if (action === "copy-variable") {
       const key = actionTarget?.dataset.variableKey;
       if (!key) return;
       const state = workspaceStore.getState();
-      const environment =
-        bootstrap.environments.find(
-          (item) => item.id === state.activeEnvironmentID,
-        ) ?? bootstrap.environments[0];
-      const variables = {
-        ...(environment?.variables ?? {}),
-        ...(environment ? state.environmentVariables[environment.id] : {}),
-      };
+      const variables = resolveWorkspaceVariables(bootstrap, state).values;
       const value = variables[key];
       if (value === undefined) return;
       const copied = await copyText(
@@ -427,36 +713,6 @@ export function mountContextPanel(
       }
       return;
     }
-    if (action !== "add-authorization") return;
-    const tab = activeRequestTab();
-    if (!tab) return;
-    if (
-      tab.headers.some(
-        (header) => header.key.trim().toLowerCase() === "authorization",
-      )
-    ) {
-      workspaceStore.getState().updateTab(tab.id, {
-        requestSection: "headers",
-      });
-      return;
-    }
-    workspaceStore.getState().updateTab(tab.id, {
-      headers: [
-        ...tab.headers,
-        {
-          id: `header-authorization-${crypto.randomUUID()}`,
-          enabled: false,
-          key: "Authorization",
-          value: "Bearer ",
-          description: t("context.userAdded"),
-          source: "Manual",
-        },
-      ],
-      requestSection: "headers",
-      dirty: true,
-      error: false,
-      userError: undefined,
-    });
   });
 
   lifecycle.listen(root, "keydown", (event) => {
@@ -484,6 +740,10 @@ export function mountContextPanel(
 
   lifecycle.add(
     workspaceStore.subscribe((state, previous) => {
+      if (state.activeTabID !== previous.activeTabID) {
+        basicDraft = undefined;
+        showBasicPassword = false;
+      }
       if (
         state.activeEnvironmentID !== previous.activeEnvironmentID ||
         (state.activeView !== previous.activeView &&
@@ -501,9 +761,24 @@ export function mountContextPanel(
       if (
         state.activeEnvironmentID !== previous.activeEnvironmentID ||
         state.environmentVariables !== previous.environmentVariables ||
+        state.customEnvironments !== previous.customEnvironments ||
+        state.globalVariables !== previous.globalVariables ||
         state.activeTabID !== previous.activeTabID ||
         activeHeaders !== previousActiveHeaders
       ) {
+        if (
+          updatingAuthHeader &&
+          state.activeEnvironmentID === previous.activeEnvironmentID &&
+          state.environmentVariables === previous.environmentVariables &&
+          state.customEnvironments === previous.customEnvironments &&
+          state.globalVariables === previous.globalVariables &&
+          state.activeTabID === previous.activeTabID
+        ) {
+          return;
+        }
+        if (activeHeaders !== previousActiveHeaders) {
+          basicDraft = undefined;
+        }
         render();
       }
     }),

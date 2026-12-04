@@ -741,6 +741,9 @@ func (s *requestContractCancellationSteps) openAndSendManualRequestNamed(
 	); err != nil {
 		return err
 	}
+	if err := requestWaitForBrowserSettlement(s.world); err != nil {
+		return fmt.Errorf("settle manual response before identity capture: %w", err)
+	}
 	return s.world.run(chromedp.Evaluate(
 		`globalThis.__VALIDEX_ACTIVE_RESPONSE_NODE__ = document.querySelector(".response-code")`,
 		nil,

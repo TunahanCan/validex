@@ -3,14 +3,14 @@ package canbridge
 import (
 	"context"
 	"errors"
-	"net/http"
-	"sort"
-	"strings"
 	"time"
 
+	"validex/internal/appidentity"
 	"validex/internal/diagnostics"
+	"validex/internal/mcpclient"
 	"validex/internal/mockserver"
 	"validex/internal/protocols"
+	"validex/internal/webhookcatcher"
 )
 
 func (b *Bridge) GetMockServer() MockServerSnapshot {
@@ -155,342 +155,95 @@ func mapSSEResult(result protocols.SSEResult, err error) SSEResult {
 	return out
 }
 
-func (b *Bridge) InspectActuator(input ActuatorInspectInput) ActuatorInspectResult {
-	out := emptyActuatorInspectResult()
-	headers := make(http.Header, len(input.Headers))
-	for key, value := range input.Headers {
-		headers.Set(key, value)
-	}
-	client, err := diagnostics.NewActuatorClient(input.BaseURL, diagnostics.ActuatorClientOptions{
-		Headers: headers,
-		Timeout: durationFromMS(input.TimeoutMS),
-	})
-	if err != nil {
-		out.Error = diagnosticError(userErrorDiagnosticsActuatorPrepare, err)
-		return out
-	}
-	ctx := b.operationContext()
-	health, err := client.FetchHealth(ctx)
-	if err != nil {
-		out.Error = diagnosticError(userErrorDiagnosticsActuatorHealth, err)
-		return out
-	}
-	out.Health = &ActuatorHealth{
-		Status: health.Status, Components: health.Components,
-		Groups: health.Groups, Data: nonNilMap(health.Data),
-	}
-	metrics, err := client.FetchMetrics(ctx, input.MetricNames)
-	if err != nil {
-		out.Error = diagnosticError(userErrorDiagnosticsActuatorMetrics, err)
-		return out
-	}
-	out.Metrics = fromMetricSnapshot(metrics)
-	if input.IncludeMappings {
-		mappings, mappingsErr := client.FetchMappings(ctx)
-		if mappingsErr != nil {
-			out.Error = diagnosticError(
-				userErrorDiagnosticsActuatorMappings,
-				mappingsErr,
-			)
-			return out
-		}
-		out.Mappings = &ActuatorMappings{
-			Contexts: mappings.Contexts,
-			Data:     nonNilMap(mappings.Data),
-		}
-	}
-	if input.Before != nil {
-		for _, delta := range diagnostics.DiffMetricSnapshots(toMetricSnapshot(*input.Before), metrics) {
-			out.Deltas = append(out.Deltas, ActuatorMetricDelta{
-				Metric: delta.Metric, Statistic: delta.Statistic,
-				Before: delta.Before, After: delta.After, Delta: delta.Delta,
-				PercentChange: delta.PercentChange,
-			})
-		}
-	}
-	return out
+// --- MCP Inspector ---
+
+func (b *Bridge) InspectMCP(input mcpclient.InspectRequest) mcpclient.InspectResult {
+	return mcpclient.Inspect(b.operationContext(), input, appidentity.CurrentVersion())
 }
 
-func (b *Bridge) CompareEnvironments(input EnvironmentCompareInput) EnvironmentCompareResult {
-	out := EnvironmentCompareResult{
-		Method:      input.Method,
-		Path:        input.Path,
-		Responses:   []EnvironmentResponse{},
-		Comparisons: []EnvironmentDiff{},
-	}
-	targets := make([]diagnostics.EnvironmentTarget, 0, len(input.Targets))
-	for _, target := range input.Targets {
-		targets = append(targets, diagnostics.EnvironmentTarget{
-			Name: target.Name, BaseURL: target.BaseURL,
-		})
-	}
-	result, err := diagnostics.CompareEnvironments(b.operationContext(), diagnostics.EnvironmentRequest{
-		Method: input.Method, Path: input.Path, Headers: input.Headers,
-		Body: []byte(input.Body), Targets: targets,
-		IgnoreJSONPaths: input.IgnoreJSONPaths, IgnoreHeaders: input.IgnoreHeaders,
-		AllowUnsafe: input.AllowUnsafe,
-	}, diagnostics.EnvironmentCompareOptions{Timeout: durationFromMS(input.TimeoutMS)})
-	if err != nil {
-		out.Error = diagnosticError(
-			userErrorDiagnosticsEnvironmentCompare,
-			err,
-		)
-		return out
-	}
-	out.Method = result.Method
-	out.Path = result.Path
-	out.Responses = make([]EnvironmentResponse, 0, len(result.Responses))
-	out.Comparisons = make([]EnvironmentDiff, 0, len(result.Comparisons))
-	for _, response := range result.Responses {
-		out.Responses = append(out.Responses, EnvironmentResponse{
-			Name: response.Name, URL: response.URL, StatusCode: response.StatusCode,
-			DurationMS: response.Duration.Milliseconds(), Headers: response.Headers,
-			Body: response.Body, ContentType: response.ContentType,
-			Truncated: response.Truncated, Error: response.Error,
-		})
-	}
-	for _, comparison := range result.Comparisons {
-		differences := make([]EnvironmentJSONDifference, 0, len(comparison.JSONDifferences))
-		for _, difference := range comparison.JSONDifferences {
-			differences = append(differences, EnvironmentJSONDifference{
-				Path: difference.Path, Kind: string(difference.Kind),
-				Baseline: difference.Baseline, Candidate: difference.Candidate,
-			})
-		}
-		out.Comparisons = append(out.Comparisons, EnvironmentDiff{
-			Baseline: comparison.Baseline, Candidate: comparison.Candidate,
-			StatusMatch: comparison.StatusMatch, BaselineStatus: comparison.BaselineStatus,
-			CandidateStatus:            comparison.CandidateStatus,
-			HeaderDifferences:          comparison.HeaderDifferences,
-			HeaderDifferencesTruncated: comparison.HeaderDifferencesTruncated,
-			BodyEqual:                  comparison.BodyEqual,
-			BodyMode:                   string(comparison.BodyMode),
-			JSONDifferences:            differences,
-			JSONDifferencesTruncated:   comparison.JSONDifferencesTruncated,
-			Error:                      comparison.Error,
-		})
-	}
-	return out
+func (b *Bridge) CallMCP(input mcpclient.CallRequest) mcpclient.CallResult {
+	return mcpclient.Call(b.operationContext(), input, appidentity.CurrentVersion())
 }
 
-func (b *Bridge) AnalyzeThreadDump(input ThreadDumpInput) ThreadDumpResult {
-	report, err := diagnostics.AnalyzeThreadDump(input.Text, diagnostics.ThreadDumpOptions{})
-	if err != nil {
-		return ThreadDumpResult{
-			StateCounts: map[string]int{},
-			Error: diagnosticError(
-				userErrorDiagnosticsThreadDumpAnalyze,
-				err,
-			),
-		}
-	}
-	out := ThreadDumpResult{
-		ThreadCount: report.ThreadCount, StateCounts: report.StateCounts,
-		DeadlockDetected: report.DeadlockDetected, DeadlockClues: report.DeadlockClues,
-		Truncated:      report.Truncated,
-		BlockedThreads: make([]ThreadIssue, 0, len(report.BlockedThreads)),
-		RepeatedStacks: make([]RepeatedStack, 0, len(report.RepeatedStacks)),
-	}
-	for _, issue := range report.BlockedThreads {
-		out.BlockedThreads = append(out.BlockedThreads, ThreadIssue{
-			Name: issue.Name, State: issue.State, Clues: issue.Clues,
-		})
-	}
-	for _, stack := range report.RepeatedStacks {
-		out.RepeatedStacks = append(out.RepeatedStacks, RepeatedStack{
-			Count: stack.Count, Frames: stack.Frames, Threads: stack.Threads,
-		})
-	}
-	return out
-}
+// --- Webhook Catcher & Replay ---
 
-func (b *Bridge) SearchTraceLog(input LogSearchInput) LogSearchResult {
-	result, err := diagnostics.SearchTraceLog(input.Text, input.Query, diagnostics.LogSearchOptions{
-		CaseSensitive: input.CaseSensitive,
-	})
-	if err != nil {
-		return LogSearchResult{
-			Matches: []LogMatch{},
-			Error: diagnosticError(
-				userErrorDiagnosticsTraceLogSearch,
-				err,
-			),
-		}
-	}
-	out := LogSearchResult{
-		Query: result.Query, ScannedLines: result.ScannedLines,
-		Truncated: result.Truncated, Matches: make([]LogMatch, 0, len(result.Matches)),
-	}
-	for _, match := range result.Matches {
-		out.Matches = append(out.Matches, LogMatch{
-			LineNumber: match.LineNumber, Line: match.Line,
-		})
-	}
-	return out
-}
-
-func (b *Bridge) AnalyzeEndpointCoverage(input CoverageInput) CoverageResult {
-	if len(input.Known) == 0 && len(input.Observed) == 0 {
-		input.Known, input.Observed = b.recordedCoverageInput()
-		if len(input.Known) == 0 {
-			return CoverageResult{
-				Endpoints: []EndpointCoverage{},
-				Error: newUserError(
-					userErrorDiagnosticsCoverageSpecMissing,
-					nil,
-					nil,
-				),
-			}
-		}
-	}
-	known := make([]diagnostics.KnownEndpoint, 0, len(input.Known))
-	for _, endpoint := range input.Known {
-		known = append(known, diagnostics.KnownEndpoint{
-			Method: endpoint.Method, Path: endpoint.Path,
-		})
-	}
-	observed := make([]diagnostics.ObservedCall, 0, len(input.Observed))
-	for _, call := range input.Observed {
-		observed = append(observed, diagnostics.ObservedCall{
-			Method: call.Method, Path: call.Path, Count: call.Count,
-		})
-	}
-	report, err := diagnostics.AnalyzeEndpointCoverage(known, observed)
-	if err != nil {
-		return CoverageResult{
-			Endpoints: []EndpointCoverage{},
-			Error: diagnosticError(
-				userErrorDiagnosticsCoverageAnalyze,
-				err,
-			),
-		}
-	}
-	out := CoverageResult{
-		TotalKnown: report.TotalKnown, Covered: report.Covered,
-		CoveragePercent: report.CoveragePercent,
-		Endpoints:       make([]EndpointCoverage, 0, len(report.Endpoints)),
-		UnknownObserved: make([]ObservedCall, 0, len(report.UnknownObserved)),
-	}
-	for _, endpoint := range report.Endpoints {
-		out.Endpoints = append(out.Endpoints, EndpointCoverage{
-			Method: endpoint.Method, Path: endpoint.Path,
-			HitCount: endpoint.HitCount, ObservedPaths: endpoint.ObservedPaths,
-			ObservedPathsTruncated: endpoint.ObservedPathsTruncated,
-		})
-	}
-	for _, call := range report.UnknownObserved {
-		out.UnknownObserved = append(out.UnknownObserved, ObservedCall{
-			Method: call.Method, Path: call.Path, Count: call.Count,
-		})
-	}
-	return out
-}
-
-func (b *Bridge) recordObservedCall(method, path string) {
-	method, path, ok := normalizedObservedCall(method, path)
-	if !ok {
-		return
-	}
-	b.mu.Lock()
-	b.recordObservedCallLocked(method, path)
-	b.mu.Unlock()
-}
-
-func (b *Bridge) recordObservedCallForContext(
-	ctx context.Context,
-	method string,
-	path string,
-) {
-	method, path, ok := normalizedObservedCall(method, path)
-	if !ok || ctx == nil || ctx.Err() != nil {
-		return
-	}
+func (b *Bridge) currentWebhookCatcher() *webhookcatcher.Catcher {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.lifecycleCtx != ctx {
-		return
+	if b.webhooks == nil {
+		b.webhooks = webhookcatcher.New()
 	}
-	b.recordObservedCallLocked(method, path)
+	return b.webhooks
 }
 
-func (b *Bridge) recordObservedCallLocked(method, path string) {
-	if b.observed == nil {
-		b.observed = make(map[string]int)
-	}
-	key := method + "\x00" + path
-	if count, exists := b.observed[key]; exists {
-		b.observed[key] = count + 1
-		return
-	}
-	if len(b.observedOrder) < maxObservedCoverageEntries {
-		b.observedOrder = append(b.observedOrder, key)
-	} else {
-		evictedKey := b.observedOrder[b.observedNext]
-		delete(b.observed, evictedKey)
-		b.observedOrder[b.observedNext] = key
-		b.observedNext = (b.observedNext + 1) % maxObservedCoverageEntries
-	}
-	b.observed[key] = 1
+func (b *Bridge) GetWebhookCatcher() webhookcatcher.Status {
+	return b.currentWebhookCatcher().Status()
 }
 
-func normalizedObservedCall(
-	method string,
-	path string,
-) (string, string, bool) {
-	method = strings.ToUpper(strings.TrimSpace(method))
-	path = strings.TrimSpace(path)
-	if method == "" {
-		return "", "", false
+func (b *Bridge) StartWebhookCatcher(input WebhookStartInput) webhookcatcher.Status {
+	st, err := b.currentWebhookCatcher().Start(input.Port)
+	if err != nil {
+		st.Error = err.Error()
 	}
-	if path == "" {
-		path = "/"
-	}
-	return method, path, true
+	return st
 }
 
-func (b *Bridge) ResetEndpointCoverage() {
-	b.mu.Lock()
-	b.observed = make(map[string]int)
-	b.observedOrder = make([]string, 0, maxObservedCoverageEntries)
-	b.observedNext = 0
-	b.mu.Unlock()
+func (b *Bridge) StopWebhookCatcher() webhookcatcher.Status {
+	return b.currentWebhookCatcher().Stop()
 }
 
-func (b *Bridge) recordedCoverageInput() ([]KnownEndpoint, []ObservedCall) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	known := make([]KnownEndpoint, 0)
-	specIDs := make([]string, 0, 1)
-	if len(b.specOrder) > 0 {
-		specIDs = append(specIDs, b.specOrder[len(b.specOrder)-1])
-	} else {
-		for specID := range b.specs {
-			specIDs = append(specIDs, specID)
-		}
-		sort.Strings(specIDs)
+func (b *Bridge) ClearWebhookEvents() webhookcatcher.Status {
+	return b.currentWebhookCatcher().Clear()
+}
+
+func (b *Bridge) SendSampleWebhook(input WebhookSampleInput) WebhookSampleResult {
+	ev, err := b.currentWebhookCatcher().SendSample(input.Provider, input.Secret)
+	if err != nil {
+		return WebhookSampleResult{OK: false, Error: err.Error()}
 	}
-	for _, specID := range specIDs {
-		endpoints := b.specs[specID]
-		for _, endpoint := range endpoints {
-			known = append(known, KnownEndpoint{
-				Method: endpoint.Method,
-				Path:   endpoint.Path,
-			})
-		}
+	return WebhookSampleResult{OK: true, Event: &ev}
+}
+
+func (b *Bridge) VerifyWebhookHMAC(input webhookcatcher.VerifyHMACInput) webhookcatcher.VerifyHMACResult {
+	return webhookcatcher.VerifyHMAC(input)
+}
+
+func (b *Bridge) ReplayWebhook(input webhookcatcher.ReplayInput) webhookcatcher.ReplayResult {
+	return b.currentWebhookCatcher().Replay(b.operationContext(), input)
+}
+
+// --- Auth / Crypto Lab & Safe AI Debug Bundle ---
+
+func (b *Bridge) VerifyJWT(input JWTVerificationInput) JWTVerificationResult {
+	out := JWTVerificationResult{Status: "failed", Findings: []string{}}
+	ctx, finish, err := b.beginToolOperation(input.OperationID)
+	if err != nil {
+		out.Error = diagnosticError(userErrorDiagnosticsJWTVerify, err)
+		return out
 	}
-	observed := make([]ObservedCall, 0, len(b.observed))
-	for key, count := range b.observed {
-		method, path, ok := strings.Cut(key, "\x00")
-		if !ok {
-			continue
-		}
-		observed = append(observed, ObservedCall{
-			Method: method,
-			Path:   path,
-			Count:  count,
-		})
+	defer finish()
+	result, err := diagnostics.VerifyJWT(ctx, diagnostics.JWTVerificationRequest{
+		Token: input.Token, PEM: input.PEM, JWKSURL: input.JWKSURL,
+		ExpectedIssuer: input.ExpectedIssuer, ExpectedAudience: input.ExpectedAudience,
+		AllowRemoteJWKS: input.AllowRemoteJWKS,
+	}, diagnostics.JWTVerificationOptions{Timeout: durationFromMS(input.TimeoutMS)})
+	if err != nil {
+		out.Error = diagnosticError(userErrorDiagnosticsJWTVerify, err)
+		return out
 	}
-	return known, observed
+	return JWTVerificationResult{
+		Status: result.Status, SignatureVerified: result.SignatureVerified,
+		ClaimsMatched: result.ClaimsMatched, Algorithm: result.Algorithm,
+		KeyID: result.KeyID, KeySource: result.KeySource, Findings: result.Findings,
+	}
+}
+
+func (b *Bridge) ComputeCrypto(input diagnostics.CryptoInput) diagnostics.CryptoResult {
+	return diagnostics.ComputeCrypto(input)
+}
+
+func (b *Bridge) BuildSafeAIBundle(input diagnostics.SafeAIBundleInput) diagnostics.SafeAIBundleResult {
+	return diagnostics.BuildSafeAIBundle(input)
 }
 
 func (b *Bridge) currentMockServer() *mockserver.Server {
@@ -612,48 +365,9 @@ func diagnosticError(
 		case diagnostics.CodeLimitExceeded:
 			class = diagnosticErrorLimitExceeded
 		}
+		if errors.Is(err, errInvalidToolOperation) {
+			class = diagnosticErrorInvalidInput
+		}
 	}
 	return newUserError(contextDefinition.definition(class), nil, err)
-}
-
-func fromMetricSnapshot(snapshot diagnostics.MetricSnapshot) ActuatorMetricSnapshot {
-	out := ActuatorMetricSnapshot{
-		CapturedAt: snapshot.CapturedAt.UTC().Format(time.RFC3339Nano),
-		Metrics:    make(map[string]ActuatorMetricSample, len(snapshot.Metrics)),
-		Failures:   snapshot.Failures,
-	}
-	for name, metric := range snapshot.Metrics {
-		tags := make([]ActuatorMetricTag, 0, len(metric.AvailableTags))
-		for _, tag := range metric.AvailableTags {
-			tags = append(tags, ActuatorMetricTag{
-				Tag:    tag.Tag,
-				Values: nonNilSlice(tag.Values),
-			})
-		}
-		out.Metrics[name] = ActuatorMetricSample{
-			Name: metric.Name, Description: metric.Description, BaseUnit: metric.BaseUnit,
-			Measurements: nonNilMap(metric.Measurements), AvailableTags: tags,
-		}
-	}
-	return out
-}
-
-func toMetricSnapshot(snapshot ActuatorMetricSnapshot) diagnostics.MetricSnapshot {
-	capturedAt, _ := time.Parse(time.RFC3339Nano, snapshot.CapturedAt)
-	out := diagnostics.MetricSnapshot{
-		CapturedAt: capturedAt,
-		Metrics:    make(map[string]diagnostics.MetricSample, len(snapshot.Metrics)),
-		Failures:   snapshot.Failures,
-	}
-	for name, metric := range snapshot.Metrics {
-		tags := make([]diagnostics.MetricTag, 0, len(metric.AvailableTags))
-		for _, tag := range metric.AvailableTags {
-			tags = append(tags, diagnostics.MetricTag{Tag: tag.Tag, Values: tag.Values})
-		}
-		out.Metrics[name] = diagnostics.MetricSample{
-			Name: metric.Name, Description: metric.Description, BaseUnit: metric.BaseUnit,
-			Measurements: metric.Measurements, AvailableTags: tags,
-		}
-	}
-	return out
 }

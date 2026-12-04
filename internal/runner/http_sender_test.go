@@ -99,6 +99,35 @@ func TestHTTPSenderUsesBoundedManualContentDecoding(t *testing.T) {
 	}
 }
 
+func TestHTTPSenderCanExplicitlySkipTLSCertificateVerification(t *testing.T) {
+	t.Parallel()
+	server := httptest.NewTLSServer(http.HandlerFunc(func(
+		response http.ResponseWriter,
+		_ *http.Request,
+	) {
+		response.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+
+	sender := NewHTTPSender(nil)
+	defer sender.CloseIdleConnections()
+	request := PreparedRequest{
+		Method: http.MethodGet,
+		URL:    server.URL,
+	}
+	if _, err := sender.Send(context.Background(), request); err == nil {
+		t.Fatal("verified request unexpectedly trusted the test certificate")
+	}
+	request.InsecureSkipVerify = true
+	response, err := sender.Send(context.Background(), request)
+	if err != nil {
+		t.Fatalf("insecure request failed: %v", err)
+	}
+	if response.StatusCode != http.StatusNoContent {
+		t.Fatalf("status = %d, want %d", response.StatusCode, http.StatusNoContent)
+	}
+}
+
 func TestHTTPSenderEnforcesRequestAndDeclaredOrStreamingResponseLimits(t *testing.T) {
 	t.Parallel()
 	var calls atomic.Int32
@@ -182,6 +211,54 @@ func TestRunWithHTTPSenderEndToEnd(t *testing.T) {
 	}
 	if report.Passed != 1 || report.Failed != 0 || !report.Results[0].Passed {
 		t.Fatalf("report = %#v", report)
+	}
+}
+
+func TestRunWithHTTPSenderDefaultsJSONContentTypeEndToEnd(t *testing.T) {
+	t.Parallel()
+
+	type observedRequest struct {
+		body        string
+		contentType string
+	}
+	observed := make(chan observedRequest, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(
+		response http.ResponseWriter,
+		request *http.Request,
+	) {
+		body, err := io.ReadAll(request.Body)
+		if err != nil {
+			http.Error(response, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		observed <- observedRequest{
+			body:        string(body),
+			contentType: request.Header.Get("Content-Type"),
+		}
+		response.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+
+	sender := NewHTTPSender(nil)
+	defer sender.CloseIdleConnections()
+	report, err := Run(context.Background(), Collection{
+		Requests: []Request{{
+			ID:     "create-item",
+			Method: http.MethodPost,
+			URL:    server.URL + "/items",
+			Body:   `{"ready":{{state}}}`,
+		}},
+	}, sender, Options{Variables: map[string]string{"state": "true"}})
+	if err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if report.Passed != 1 || report.Failed != 0 {
+		t.Fatalf("report = %#v", report)
+	}
+	request := <-observed
+	if request.body != `{"ready":true}` ||
+		request.contentType != "application/json" {
+		t.Fatalf("observed request = %#v", request)
 	}
 }
 

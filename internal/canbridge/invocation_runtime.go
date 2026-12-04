@@ -17,6 +17,8 @@ const (
 	defaultInvocationConcurrentBytes   = 64 << 20
 	defaultInvocationCancellationCalls = 8
 	defaultInvocationCancellationBytes = 1 << 20
+	defaultInvocationLargeResultCalls  = 1
+	defaultInvocationLargeResultBytes  = 1 << 20
 
 	defaultInvocationSerialCalls = 128
 	defaultInvocationSerialBytes = 64 << 20
@@ -52,6 +54,7 @@ type invocationAdmissionState struct {
 type invocationRuntimeConfig struct {
 	concurrentLimits   invocationAdmissionLimits
 	cancellationLimits invocationAdmissionLimits
+	largeResultLimits  invocationAdmissionLimits
 	serialMaxCalls     int
 	serialMaxBytes     int
 	concurrentDrain    time.Duration
@@ -73,11 +76,13 @@ type InvocationRuntime struct {
 	closed                bool
 	concurrentAdmission   invocationAdmissionState
 	cancellationAdmission invocationAdmissionState
+	largeResultAdmission  invocationAdmissionState
 	concurrentCalls       sync.WaitGroup
 	serialQueue           *invocationSerialQueue
 
 	concurrentLimits   invocationAdmissionLimits
 	cancellationLimits invocationAdmissionLimits
+	largeResultLimits  invocationAdmissionLimits
 	serialMaxCalls     int
 	serialMaxBytes     int
 	concurrentDrain    time.Duration
@@ -127,6 +132,7 @@ func newInvocationRuntime(
 		cancel:             cancel,
 		concurrentLimits:   config.concurrentLimits,
 		cancellationLimits: config.cancellationLimits,
+		largeResultLimits:  config.largeResultLimits,
 		serialMaxCalls:     config.serialMaxCalls,
 		serialMaxBytes:     config.serialMaxBytes,
 		concurrentDrain:    config.concurrentDrain,
@@ -151,6 +157,12 @@ func withInvocationRuntimeDefaults(
 	}
 	if config.cancellationLimits.maxBytes <= 0 {
 		config.cancellationLimits.maxBytes = defaultInvocationCancellationBytes
+	}
+	if config.largeResultLimits.maxCalls <= 0 {
+		config.largeResultLimits.maxCalls = defaultInvocationLargeResultCalls
+	}
+	if config.largeResultLimits.maxBytes <= 0 {
+		config.largeResultLimits.maxBytes = defaultInvocationLargeResultBytes
 	}
 	if config.serialMaxCalls <= 0 {
 		config.serialMaxCalls = defaultInvocationSerialCalls
@@ -245,6 +257,9 @@ func (runtime *InvocationRuntime) admissionLocked(
 ) (*invocationAdmissionState, invocationAdmissionLimits) {
 	if lane == ipcAdmissionCancellation {
 		return &runtime.cancellationAdmission, runtime.cancellationLimits
+	}
+	if lane == ipcAdmissionLargeResult {
+		return &runtime.largeResultAdmission, runtime.largeResultLimits
 	}
 	return &runtime.concurrentAdmission, runtime.concurrentLimits
 }

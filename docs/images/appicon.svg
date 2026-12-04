@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="frame" x1="116" y1="64" x2="900" y2="970" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#161d29"/>
+      <stop offset=".52" stop-color="#0f151f"/>
+      <stop offset="1" stop-color="#090d14"/>
+    </linearGradient>
+    <linearGradient id="surface" x1="166" y1="116" x2="850" y2="920" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#4275dc"/>
+      <stop offset=".5" stop-color="#3565c5"/>
+      <stop offset="1" stop-color="#294fa3"/>
+    </linearGradient>
+    <radialGradient id="light" cx="0" cy="0" r="1" gradientTransform="translate(294 184) rotate(47) scale(650)" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#8aabff" stop-opacity=".32"/>
+      <stop offset=".62" stop-color="#6b91ef" stop-opacity=".05"/>
+      <stop offset="1" stop-color="#6b91ef" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="150%">
+      <feDropShadow dx="0" dy="18" stdDeviation="22" flood-color="#02050a" flood-opacity=".34"/>
+    </filter>
+  </defs>
+
+  <g filter="url(#shadow)">
+    <rect x="24" y="18" width="976" height="976" rx="190" fill="url(#frame)"/>
+    <rect x="70" y="64" width="884" height="884" rx="154" fill="url(#surface)"/>
+    <rect x="70" y="64" width="884" height="884" rx="154" fill="url(#light)"/>
+    <rect x="72" y="66" width="880" height="880" rx="152" fill="none" stroke="#ffffff" stroke-opacity=".16" stroke-width="4"/>
+    <path d="M156 236c0-48 38-86 86-86h540c48 0 86 38 86 86" fill="none" stroke="#ffffff" stroke-linecap="round" stroke-width="9" opacity=".08"/>
+  </g>
+
+  <path
+    d="M405 286c-43 0-65 22-65 65v93c0 35-18 58-54 68 36 10 54 33 54 68v93c0 43 22 65 65 65"
+    fill="none"
+    stroke="#ffffff"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+    stroke-width="54"
+  />
+  <path
+    d="M619 286c43 0 65 22 65 65v93c0 35 18 58 54 68-36 10-54 33-54 68v93c0 43-22 65-65 65"
+    fill="none"
+    stroke="#ffffff"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+    stroke-width="54"
+  />
+  <path
+    d="m438 517 48 49 103-111"
+    fill="none"
+    stroke="#a8f0c8"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+    stroke-width="45"
+  />
+</svg>

@@ -42,7 +42,7 @@ func TestInvokeDecodesTypedArguments(t *testing.T) {
 
 func TestInvokeRejectsUnknownMethodsAndInvalidArguments(t *testing.T) {
 	bridge := NewBridge()
-	if _, err := bridge.Invoke("ResetEndpointCoverage", "[]"); err == nil ||
+	if _, err := bridge.Invoke("MissingBridgeMethod", "[]"); err == nil ||
 		!strings.Contains(err.Error(), "not registered") {
 		t.Fatalf("unexpected unknown-method error: %v", err)
 	}
@@ -54,6 +54,39 @@ func TestInvokeRejectsUnknownMethodsAndInvalidArguments(t *testing.T) {
 		`["one","two"]`,
 	); err == nil {
 		t.Fatal("CancelRequest accepted an invalid argument count")
+	}
+}
+
+func TestInvokeCryptoAndSafeAIBundle(t *testing.T) {
+	bridge := NewBridge()
+	args, err := json.Marshal([]any{map[string]any{
+		"operation": "sha256",
+		"input":     "validex",
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := bridge.Invoke(bridgeMethodComputeCrypto, string(args))
+	if err != nil {
+		t.Fatalf("ComputeCrypto invoke error = %v", err)
+	}
+	if result == nil {
+		t.Fatal("ComputeCrypto returned nil")
+	}
+
+	bundleArgs, err := json.Marshal([]any{map[string]any{
+		"rawText":    "Authorization: Bearer secret-token-12345678",
+		"maskTokens": true,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bundleRes, err := bridge.Invoke(bridgeMethodBuildSafeAIBundle, string(bundleArgs))
+	if err != nil {
+		t.Fatalf("BuildSafeAIBundle invoke error = %v", err)
+	}
+	if bundleRes == nil {
+		t.Fatal("BuildSafeAIBundle returned nil")
 	}
 }
 
@@ -265,6 +298,11 @@ func TestBridgeMethodRegistryHasUniqueNamesAndCollectionPolicy(t *testing.T) {
 			t.Fatalf("%s policy = %d, want collection serial", method, policy)
 		}
 	}
+	for _, method := range []string{bridgeMethodGetPerformanceSnapshot, bridgeMethodGetPerformanceReport} {
+		if lane := admissionLaneForBridgeMethod(method); lane != ipcAdmissionLargeResult {
+			t.Fatalf("%s lane = %d, want large result", method, lane)
+		}
+	}
 	if policy := executionPolicyForBridgeMethod(bridgeMethodBootstrap); policy !=
 		bridgeExecutionConcurrent {
 		t.Fatalf("Bootstrap policy = %d, want concurrent", policy)
@@ -272,6 +310,7 @@ func TestBridgeMethodRegistryHasUniqueNamesAndCollectionPolicy(t *testing.T) {
 	for _, method := range []string{
 		bridgeMethodCancelRequest,
 		bridgeMethodCancelToolOperation,
+		bridgeMethodStopPerformanceRun,
 	} {
 		if lane := admissionLaneForBridgeMethod(method); lane !=
 			ipcAdmissionCancellation {

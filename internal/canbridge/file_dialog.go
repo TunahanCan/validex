@@ -37,6 +37,69 @@ type fileSaver interface {
 	Save(context.Context, fileSaveDialogOptions) (string, error)
 }
 
+// FileDialogCallbacks lets a native desktop shell (such as Wails v3) supply
+// host-native OS open/save dialogs without spawning external shell commands.
+type FileDialogCallbacks struct {
+	Open func(ctx context.Context, title string, extensions []string) (string, error)
+	Save func(ctx context.Context, title, defaultFilename string, extensions []string) (string, error)
+}
+
+type callbackFilePicker struct {
+	fn func(ctx context.Context, title string, extensions []string) (string, error)
+}
+
+func (p callbackFilePicker) Open(ctx context.Context, options fileDialogOptions) (string, error) {
+	release, err := systemFileDialogGate.acquire(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer release()
+	path, err := p.fn(ctx, options.Title, normalizedFileDialogExtensions(options.Extensions))
+	if err != nil || path == "" {
+		return "", err
+	}
+	if err := validateFileDialogExtension(path, options.Extensions); err != nil {
+		return "", err
+	}
+	return path, nil
+}
+
+type callbackFileSaver struct {
+	fn func(ctx context.Context, title, defaultFilename string, extensions []string) (string, error)
+}
+
+func (s callbackFileSaver) Save(ctx context.Context, options fileSaveDialogOptions) (string, error) {
+	prepared, err := prepareFileSaveDialogOptions(options)
+	if err != nil {
+		return "", err
+	}
+	release, err := systemFileDialogGate.acquire(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer release()
+	path, err := s.fn(ctx, prepared.Title, prepared.DefaultFilename, prepared.Extensions)
+	if err != nil || path == "" {
+		return "", err
+	}
+	return normalizedSavedFilePath(path, prepared.Extensions)
+}
+
+// SetFileDialogs installs native desktop file dialog callbacks on the bridge.
+func (b *Bridge) SetFileDialogs(callbacks FileDialogCallbacks) {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if callbacks.Open != nil {
+		b.filePicker = callbackFilePicker{fn: callbacks.Open}
+	}
+	if callbacks.Save != nil {
+		b.fileSaver = callbackFileSaver{fn: callbacks.Save}
+	}
+}
+
 type systemFilePicker struct{}
 
 func (systemFilePicker) Open(ctx context.Context, options fileDialogOptions) (string, error) {

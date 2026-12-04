@@ -566,6 +566,41 @@ func TestInvokeDispatchesCollectionLibraryMethods(t *testing.T) {
 	}
 }
 
+func TestDefaultCollectionLibraryUsesPortableDataDirEnv(t *testing.T) {
+	portableDir := filepath.Join(t.TempDir(), "portable-collections")
+	t.Setenv(collectionLibraryDataDirEnv, portableDir)
+	t.Setenv(portableModeEnv, "1")
+
+	bridge := NewBridge()
+	bootstrap := bridge.Bootstrap()
+	if !bootstrap.Portable {
+		t.Fatalf("Bootstrap().Portable = false, want true")
+	}
+
+	save := bridge.SaveCollectionLibrary(initialCollectionLibraryDocument)
+	if !save.Saved || save.Error != nil {
+		t.Fatalf("SaveCollectionLibrary() = %#v", save)
+	}
+	storedPath := filepath.Join(portableDir, collectionLibraryFilename)
+	if _, err := os.Stat(storedPath); err != nil {
+		t.Fatalf("expected portable collection file at %s: %v", storedPath, err)
+	}
+
+	load := bridge.LoadCollectionLibrary()
+	if load.Error != nil || !load.Found || load.Data != initialCollectionLibraryDocument {
+		t.Fatalf("LoadCollectionLibrary() = %#v", load)
+	}
+}
+
+func TestDefaultCollectionLibraryRejectsRelativeDataDirEnv(t *testing.T) {
+	t.Setenv(collectionLibraryDataDirEnv, "relative/portable-dir")
+	bridge := NewBridge()
+	load := bridge.LoadCollectionLibrary()
+	if load.Error == nil {
+		t.Fatalf("expected error for relative %s, got %#v", collectionLibraryDataDirEnv, load)
+	}
+}
+
 type stubCollectionLibraryRepository struct {
 	load func(context.Context) (collectionLibrarySnapshot, error)
 	save func(

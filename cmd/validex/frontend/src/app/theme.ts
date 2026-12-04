@@ -1,6 +1,15 @@
-import type { ThemePreference } from "../lib/types.js";
+import type { DensityPreference, ThemePreference } from "../lib/types.js";
 
 export type ResolvedTheme = "light" | "dark";
+
+export function applyDensity(density: DensityPreference): DensityPreference {
+  const normalized: DensityPreference =
+    density === "comfortable" ? "comfortable" : "compact";
+  if (typeof document !== "undefined") {
+    document.documentElement.dataset.density = normalized;
+  }
+  return normalized;
+}
 
 export function resolveTheme(
   preference: ThemePreference,

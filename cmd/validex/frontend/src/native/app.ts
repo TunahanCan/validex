@@ -11,7 +11,7 @@ import {
   subscribeLocale,
   t,
 } from "../i18n/locale.js";
-import { applyTheme, watchSystemTheme } from "../app/theme.js";
+import { applyDensity, applyTheme, watchSystemTheme } from "../app/theme.js";
 import { backend } from "../lib/backend.js";
 import type { BootstrapData } from "../lib/types.js";
 import { workspaceStore } from "../stores/workspace.js";
@@ -53,12 +53,14 @@ export function mountApp(root: HTMLElement): Disposable {
   let disposed = false;
 
   lifecycle.add(initializeLocale());
+  applyDensity(workspaceStore.getState().density);
   lifecycle.add(
     watchSystemTheme(() => workspaceStore.getState().theme),
   );
   lifecycle.add(
     workspaceStore.subscribe((next, previous) => {
       if (next.theme !== previous.theme) applyTheme(next.theme);
+      if (next.density !== previous.density) applyDensity(next.density);
     }),
   );
 

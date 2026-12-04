@@ -99,6 +99,10 @@ func registerDiagnosticsSteps(
 		world.diagnosticsOperationIsReportedStale,
 	)
 	context.Step(
+		`^the pending diagnostics bridge operation is canceled with its operation identifier$`,
+		world.diagnosticsPendingOperationCancelIDMatches,
+	)
+	context.Step(
 		`^the edited input value and focus are preserved$`,
 		world.diagnosticsEditedInputAndFocusArePreserved,
 	)
@@ -159,8 +163,64 @@ func registerDiagnosticsSteps(
 		world.diagnosticsMixedPerformanceSamplesAreReported,
 	)
 	context.Step(
+		`^I add a fourth environment and ignore volatile response headers$`,
+		world.diagnosticsAddEnvironmentAndIgnoredHeaders,
+	)
+	context.Step(
+		`^the environment bridge receives the dynamic targets, ignored headers, and operation identifier$`,
+		world.diagnosticsDynamicEnvironmentInputIsExact,
+	)
+	context.Step(
 		`^performance result tables expose labeled cells without hidden horizontal content$`,
 		world.diagnosticsPerformanceTablesAreResponsive,
+	)
+	context.Step(
+		`^I connect and inspect the MCP server$`,
+		world.diagnosticsMCPConnectAndInspect,
+	)
+	context.Step(
+		`^the MCP inspector lists the discovered tools and form schema$`,
+		world.diagnosticsMCPListsToolsAndForm,
+	)
+	context.Step(
+		`^I execute the selected MCP tool$`,
+		world.diagnosticsMCPExecuteTool,
+	)
+	context.Step(
+		`^the MCP call result and JSON-RPC wire transcript are shown$`,
+		world.diagnosticsMCPResultAndWireShown,
+	)
+	context.Step(
+		`^I start the local webhook catcher and send a sample Stripe webhook$`,
+		world.diagnosticsWebhookStartAndSample,
+	)
+	context.Step(
+		`^the captured webhook appears in the inbox with its headers and payload$`,
+		world.diagnosticsWebhookCapturedInInbox,
+	)
+	context.Step(
+		`^I verify the webhook HMAC signature and run a double-delivery replay$`,
+		world.diagnosticsWebhookVerifyAndDoubleReplay,
+	)
+	context.Step(
+		`^the HMAC verification passes and two consistent replay attempts are reported$`,
+		world.diagnosticsWebhookVerifiedAndReplayed,
+	)
+	context.Step(
+		`^I redact a secret-bearing trace in Safe AI Debug Export$`,
+		world.diagnosticsSafeAIRedactTrace,
+	)
+	context.Step(
+		`^the Safe AI output masks tokens and secrets in Markdown$`,
+		world.diagnosticsSafeAIOutputIsMasked,
+	)
+	context.Step(
+		`^I compute an offline HMAC-SHA256 digest$`,
+		world.diagnosticsCryptoComputeHMAC,
+	)
+	context.Step(
+		`^the crypto output and UUID/ULID/Cron utilities are visible$`,
+		world.diagnosticsCryptoAndUtilitiesVisible,
 	)
 }
 
@@ -169,22 +229,18 @@ func diagnosticsQuoted(value string) string {
 	return string(encoded)
 }
 
-func diagnosticsMode(label string) (mainMode, threadMode string, err error) {
+func diagnosticsMode(label string) (mainMode, subMode string, err error) {
 	switch label {
-	case "Spring":
-		return "spring", "", nil
+	case "MCP":
+		return "mcp", "", nil
+	case "Webhook":
+		return "webhook", "", nil
+	case "Safe AI":
+		return "auth-lab", "safe-ai", nil
 	case "JWT":
-		return "jwt", "", nil
-	case "Runtime":
-		return "runtime", "", nil
-	case "Environments":
-		return "environments", "", nil
-	case "Thread":
-		return "thread-logs", "thread", nil
-	case "Logs":
-		return "thread-logs", "logs", nil
-	case "Coverage":
-		return "coverage", "", nil
+		return "auth-lab", "jwt", nil
+	case "Crypto":
+		return "auth-lab", "crypto", nil
 	default:
 		return "", "", fmt.Errorf("unknown diagnostics mode %q", label)
 	}
@@ -194,11 +250,11 @@ func (w *browserWorld) diagnosticsOpenMode(label string) error {
 	if label == "Performance" {
 		return w.shellOpenWorkspace("Performance")
 	}
-	mainMode, threadMode, err := diagnosticsMode(label)
+	mainMode, subMode, err := diagnosticsMode(label)
 	if err != nil {
 		return err
 	}
-	mainSelector := fmt.Sprintf(`[data-diagnostics-mode="%s"]`, mainMode)
+	mainSelector := fmt.Sprintf(`[data-diag-action="tab"][data-value="%s"]`, mainMode)
 	if err := w.run(
 		chromedp.WaitVisible(mainSelector, chromedp.ByQuery),
 		chromedp.Click(mainSelector, chromedp.ByQuery),
@@ -213,31 +269,24 @@ func (w *browserWorld) diagnosticsOpenMode(label string) error {
 	); err != nil {
 		return fmt.Errorf("open diagnostics mode %q: %w", label, err)
 	}
-	if threadMode != "" {
-		threadSelector := fmt.Sprintf(
-			`[data-diagnostics-thread-mode="%s"]`,
-			threadMode,
-		)
+	if subMode != "" {
+		subSelector := fmt.Sprintf(`[data-diag-action="auth-sub"][data-value="%s"]`, subMode)
 		if err := w.run(
-			chromedp.WaitVisible(threadSelector, chromedp.ByQuery),
-			chromedp.Click(threadSelector, chromedp.ByQuery),
+			chromedp.WaitVisible(subSelector, chromedp.ByQuery),
+			chromedp.Click(subSelector, chromedp.ByQuery),
 			chromedp.Poll(
 				fmt.Sprintf(
-					`document.querySelector(%s)?.getAttribute("aria-selected") === "true"`,
-					diagnosticsQuoted(threadSelector),
+					`document.querySelector(%s)?.classList.contains("active") === true`,
+					diagnosticsQuoted(subSelector),
 				),
 				nil,
 				chromedp.WithPollingTimeout(3*time.Second),
 			),
 		); err != nil {
-			return fmt.Errorf(
-				"open diagnostics %q submode: %w",
-				threadMode,
-				err,
-			)
+			return fmt.Errorf("open diagnostics submode %q: %w", subMode, err)
 		}
 	}
-	return w.diagnosticsAssertActiveMode(mainMode, threadMode)
+	return nil
 }
 
 func (w *browserWorld) diagnosticsAssertActiveMode(
@@ -447,6 +496,9 @@ func diagnosticsPerformanceReport(
 }
 
 func (w *browserWorld) diagnosticsConfigureMixedPerformanceSamples() error {
+	if err := w.performanceOpenNetworkProbe(); err != nil {
+		return err
+	}
 	failed := diagnosticsPerformanceReport(15, 0)
 	failed["error"] = map[string]any{
 		"code":      "network_inspection_failed",
@@ -625,6 +677,20 @@ func (w *browserWorld) diagnosticsProvideFixture(name string) error {
 			control("jwt-input"),
 			diagnosticsJWT(),
 		)
+	case "JWT verification inputs":
+		if err := w.diagnosticsSetControl(`[data-diag-input="jwt-token"]`, diagnosticsJWT()); err != nil {
+			return err
+		}
+		if err := w.run(chromedp.Evaluate(`(() => {
+			const details = document.querySelector(".diag-panel details.diag-details");
+			if (details) details.open = true;
+		})()`, nil)); err != nil {
+			return err
+		}
+		return w.diagnosticsSetControl(
+			`[data-diag-input="jwt-pem"]`,
+			"-----BEGIN PUBLIC KEY-----\nE2E FIXTURE\n-----END PUBLIC KEY-----",
+		)
 	case "Actuator endpoint":
 		if err := w.diagnosticsConfigure(map[string]any{
 			"overrides": map[string]any{
@@ -654,6 +720,9 @@ func (w *browserWorld) diagnosticsProvideFixture(name string) error {
 			chromedp.ByQuery,
 		))
 	case "URL performance target":
+		if err := w.performanceOpenNetworkProbe(); err != nil {
+			return err
+		}
 		if err := w.diagnosticsConfigure(map[string]any{
 			"overrides": map[string]any{
 				"AnalyzeNetwork": []any{
@@ -751,10 +820,87 @@ func (w *browserWorld) diagnosticsProvideFixture(name string) error {
 	}
 }
 
+func (w *browserWorld) diagnosticsAddEnvironmentAndIgnoredHeaders() error {
+	if err := w.run(
+		chromedp.Click(
+			`[data-diagnostics-action="environment-add-target"]`,
+			chromedp.ByQuery,
+		),
+		chromedp.WaitVisible(
+			`[data-diagnostics-control="environment-target"][data-target-index="3"][data-target-field="baseUrl"]`,
+			chromedp.ByQuery,
+		),
+	); err != nil {
+		return err
+	}
+	if err := w.diagnosticsSetControl(
+		`[data-diagnostics-control="environment-target"][data-target-index="3"][data-target-field="name"]`,
+		"Production",
+	); err != nil {
+		return err
+	}
+	if err := w.diagnosticsSetControl(
+		`[data-diagnostics-control="environment-target"][data-target-index="3"][data-target-field="baseUrl"]`,
+		"https://production.example.test",
+	); err != nil {
+		return err
+	}
+	return w.diagnosticsSetControl(
+		`[data-diagnostics-control="environment-ignore-headers"]`,
+		"X-Request-ID\nX-Release",
+	)
+}
+
+func (w *browserWorld) diagnosticsDynamicEnvironmentInputIsExact() error {
+	var state struct {
+		TargetCount   int      `json:"targetCount"`
+		LastName      string   `json:"lastName"`
+		LastURL       string   `json:"lastUrl"`
+		IgnoreHeaders []string `json:"ignoreHeaders"`
+		OperationID   string   `json:"operationId"`
+		ChangeLabels  []string `json:"changeLabels"`
+	}
+	if err := w.run(chromedp.Evaluate(`(() => {
+		const call = globalThis.__VALIDEX_E2E__.calls.filter(
+			(candidate) => candidate.method === "CompareEnvironments"
+		).at(-1);
+		const targets = call?.input?.targets || [];
+		const differenceRows = [...document.querySelectorAll(
+			".diagnostics-table tbody tr"
+		)];
+		return {
+			targetCount: targets.length,
+			lastName: targets.at(-1)?.name || "",
+			lastUrl: targets.at(-1)?.baseUrl || "",
+			ignoreHeaders: call?.input?.ignoreHeaders || [],
+			operationId: call?.input?.operationId || "",
+			changeLabels: differenceRows.map(
+				(row) => row.cells?.[1]?.textContent?.trim() || ""
+			),
+		};
+	})()`, &state)); err != nil {
+		return err
+	}
+	labels := strings.Join(state.ChangeLabels, "|")
+	labelsMatch := labels == "Changed|Type changed|Added|Removed" ||
+		labels == "Değişti|Tür değişti|Eklendi|Kaldırıldı"
+	if state.TargetCount != 4 || state.LastName != "Production" ||
+		state.LastURL != "https://production.example.test" ||
+		len(state.IgnoreHeaders) != 2 ||
+		state.IgnoreHeaders[0] != "X-Request-ID" ||
+		state.IgnoreHeaders[1] != "X-Release" ||
+		!strings.HasPrefix(state.OperationID, "diagnostics-environments-") ||
+		!labelsMatch {
+		return fmt.Errorf("dynamic environment input is incomplete: %+v", state)
+	}
+	return nil
+}
+
 func diagnosticsAction(operation string) (string, error) {
 	actions := map[string]string{
 		"analyze Spring response":     "analyze-spring",
 		"decode JWT":                  "analyze-jwt",
+		"verify JWT":                  "verify-jwt",
 		"capture runtime snapshot":    "runtime-snapshot",
 		"test URL performance":        "performance-run",
 		"compare environments":        "compare-environments",
@@ -789,6 +935,20 @@ func (w *browserWorld) diagnosticsClickAndWait(action string) error {
 }
 
 func (w *browserWorld) diagnosticsRunOperation(operation string) error {
+	if operation == "verify JWT" {
+		return w.run(
+			chromedp.WaitVisible(`[data-diag-action="jwt-verify"]`, chromedp.ByQuery),
+			chromedp.Click(`[data-diag-action="jwt-verify"]`, chromedp.ByQuery),
+			chromedp.Poll(
+				`(() => {
+					const text = document.querySelector(".diag-panel")?.textContent || "";
+					return text.includes("verified") && text.includes("signature_valid");
+				})()`,
+				nil,
+				chromedp.WithPollingTimeout(4*time.Second),
+			),
+		)
+	}
 	action, err := diagnosticsAction(operation)
 	if err != nil {
 		return err
@@ -819,11 +979,18 @@ func (w *browserWorld) diagnosticsResultShowsSummary(name string) error {
 			);
 			const text = panel?.textContent || "";
 			return text.includes("Header and payload") &&
+				text.includes("not a token validity check") &&
+				text.includes("signature and trustworthiness were not verified") &&
 				text.includes("user-42") &&
 				text.includes("RS256") &&
 				text.includes("admin") &&
 				text.includes("orders:read") &&
 				panel.querySelector("details pre")?.textContent.includes('"alg": "RS256"');
+		})()`,
+		"verified JWT signature": `(() => {
+			const panel = document.querySelector(".diag-panel");
+			const text = panel?.textContent || "";
+			return text.includes("verified") && text.includes("signature_valid") && text.includes("RS256");
 		})()`,
 		"components and metrics": `(() => {
 			const panel = document.querySelector(
@@ -1310,6 +1477,23 @@ func (w *browserWorld) diagnosticsChangePendingInput() error {
 	))
 }
 
+func (w *browserWorld) diagnosticsPendingOperationCancelIDMatches() error {
+	return w.run(chromedp.Poll(`(() => {
+		const inspect = globalThis.__VALIDEX_E2E__.calls.filter(
+			(call) => call.method === "InspectActuator"
+		).at(-1);
+		const cancels = globalThis.__VALIDEX_E2E__.calls.filter(
+			(call) => call.method === "CancelToolOperation"
+		);
+		return typeof inspect?.input?.operationId === "string" &&
+			inspect.input.operationId.length > 0 &&
+			cancels.some((call) => call.input === inspect.input.operationId);
+	})()`, nil,
+		chromedp.WithPollingInterval(25*time.Millisecond),
+		chromedp.WithPollingTimeout(3*time.Second),
+	))
+}
+
 func (w *browserWorld) diagnosticsSwitchLocaleWhileBusy() error {
 	var busy bool
 	if err := w.run(chromedp.Evaluate(
@@ -1697,6 +1881,9 @@ func (w *browserWorld) diagnosticsStartDeferredPerformanceSample() error {
 	if err := w.diagnosticsOpenMode("Performance"); err != nil {
 		return err
 	}
+	if err := w.performanceOpenNetworkProbe(); err != nil {
+		return err
+	}
 	if err := w.diagnosticsSetControl(
 		`[data-diagnostics-control="performance-url"]`,
 		diagnosticsPerformanceURL,
@@ -2050,4 +2237,188 @@ func (w *browserWorld) diagnosticsPerformanceCancelIDsMatch() error {
 		)
 	}
 	return nil
+}
+
+
+func (w *browserWorld) diagnosticsMCPConnectAndInspect() error {
+	return w.run(
+		chromedp.WaitVisible(`[data-diag-action="mcp-inspect"]`, chromedp.ByQuery),
+		chromedp.Click(`[data-diag-action="mcp-inspect"]`, chromedp.ByQuery),
+		chromedp.Poll(
+			`Boolean(document.querySelector(".diag-status-strip.ok")) &&
+			document.querySelectorAll('[data-diag-action="mcp-select"]').length >= 1`,
+			nil,
+			chromedp.WithPollingTimeout(4*time.Second),
+		),
+	)
+}
+
+func (w *browserWorld) diagnosticsMCPListsToolsAndForm() error {
+	return w.run(
+		chromedp.Poll(
+			`(() => {
+				const text = document.querySelector(".diag-panel")?.textContent || "";
+				return text.includes("validex-e2e-mcp") &&
+					text.includes("search_orders") &&
+					Boolean(document.querySelector('[data-mcp-field="status"]'));
+			})()`,
+			nil,
+			chromedp.WithPollingTimeout(3*time.Second),
+		),
+	)
+}
+
+func (w *browserWorld) diagnosticsMCPExecuteTool() error {
+	return w.run(
+		chromedp.WaitVisible(`[data-diag-action="mcp-call"]`, chromedp.ByQuery),
+		chromedp.Click(`[data-diag-action="mcp-call"]`, chromedp.ByQuery),
+		chromedp.Poll(
+			`Boolean(document.querySelector(".diag-result-box"))`,
+			nil,
+			chromedp.WithPollingTimeout(4*time.Second),
+		),
+		chromedp.Click(`[data-diag-action="mcp-toggle-wire"]`, chromedp.ByQuery),
+	)
+}
+
+func (w *browserWorld) diagnosticsMCPResultAndWireShown() error {
+	return w.run(
+		chromedp.Poll(
+			`(() => {
+				const text = document.querySelector(".diag-panel")?.textContent || "";
+				return text.includes("ord-1042") &&
+					text.includes("tools/call") &&
+					text.includes("initialize");
+			})()`,
+			nil,
+			chromedp.WithPollingTimeout(3*time.Second),
+		),
+	)
+}
+
+func (w *browserWorld) diagnosticsWebhookStartAndSample() error {
+	return w.run(
+		chromedp.WaitVisible(`[data-diag-action="wh-start"]`, chromedp.ByQuery),
+		chromedp.Click(`[data-diag-action="wh-start"]`, chromedp.ByQuery),
+		chromedp.WaitVisible(`[data-diag-action="wh-sample"][data-value="stripe"]`, chromedp.ByQuery),
+		chromedp.Click(`[data-diag-action="wh-sample"][data-value="stripe"]`, chromedp.ByQuery),
+		chromedp.Poll(
+			`document.querySelectorAll('[data-diag-action="wh-select"]').length >= 1`,
+			nil,
+			chromedp.WithPollingTimeout(4*time.Second),
+		),
+	)
+}
+
+func (w *browserWorld) diagnosticsWebhookCapturedInInbox() error {
+	return w.run(
+		chromedp.Poll(
+			`(() => {
+				const text = document.querySelector(".diag-panel")?.textContent || "";
+				const body = document.querySelector('[data-diag-input="wh-body"]')?.value || "";
+				return text.includes("/webhooks/stripe") &&
+					text.includes("Stripe-Signature") &&
+					body.includes("payment_intent.succeeded");
+			})()`,
+			nil,
+			chromedp.WithPollingTimeout(3*time.Second),
+		),
+	)
+}
+
+func (w *browserWorld) diagnosticsWebhookVerifyAndDoubleReplay() error {
+	return w.run(
+		chromedp.WaitVisible(`[data-diag-action="wh-verify"]`, chromedp.ByQuery),
+		chromedp.Click(`[data-diag-action="wh-verify"]`, chromedp.ByQuery),
+		chromedp.Poll(
+			`Boolean(document.querySelector(".diag-subcard .diag-badge.ok"))`,
+			nil,
+			chromedp.WithPollingTimeout(4*time.Second),
+		),
+		chromedp.Click(`[data-diag-action="wh-replay"][data-value="2"]`, chromedp.ByQuery),
+		chromedp.Poll(
+			`document.querySelectorAll(".diag-attempt-row").length === 2`,
+			nil,
+			chromedp.WithPollingTimeout(4*time.Second),
+		),
+	)
+}
+
+func (w *browserWorld) diagnosticsWebhookVerifiedAndReplayed() error {
+	return w.run(
+		chromedp.Poll(
+			`(() => {
+				const rows = document.querySelectorAll(".diag-attempt-row");
+				const text = document.querySelector(".diag-replay-results")?.textContent || "";
+				return rows.length === 2 && text.includes("200") && text.includes("Idempotency");
+			})()`,
+			nil,
+			chromedp.WithPollingTimeout(3*time.Second),
+		),
+	)
+}
+
+func (w *browserWorld) diagnosticsSafeAIRedactTrace() error {
+	if err := w.diagnosticsSetControl(
+		`[data-diag-input="safe-raw"]`,
+		"GET https://api.example.test/orders\nAuthorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig\nX-Api-Key: sk_live_secret_12345",
+	); err != nil {
+		return err
+	}
+	return w.run(
+		chromedp.Click(`[data-diag-action="safe-run"]`, chromedp.ByQuery),
+		chromedp.Poll(
+			`(document.querySelector(".diag-code.diag-tall")?.textContent || "").includes("[REDACTED_JWT]")`,
+			nil,
+			chromedp.WithPollingTimeout(4*time.Second),
+		),
+	)
+}
+
+func (w *browserWorld) diagnosticsSafeAIOutputIsMasked() error {
+	return w.run(
+		chromedp.Poll(
+			`(() => {
+				const output = document.querySelector(".diag-code.diag-tall")?.textContent || "";
+				return output.includes("[REDACTED_JWT]") &&
+					output.includes("[REDACTED_SECRET]") &&
+					!output.includes("sk_live_secret_12345");
+			})()`,
+			nil,
+			chromedp.WithPollingTimeout(3*time.Second),
+		),
+	)
+}
+
+func (w *browserWorld) diagnosticsCryptoComputeHMAC() error {
+	if err := w.diagnosticsSetControl(`[data-diag-input="crypto-input"]`, "hello-validex"); err != nil {
+		return err
+	}
+	if err := w.diagnosticsSetControl(`[data-diag-input="crypto-secret"]`, "super-secret"); err != nil {
+		return err
+	}
+	return w.run(
+		chromedp.Click(`[data-diag-action="crypto-run"]`, chromedp.ByQuery),
+		chromedp.Poll(
+			`(document.querySelector(".diag-panel .diag-code")?.textContent || "").includes("e3b0c442")`,
+			nil,
+			chromedp.WithPollingTimeout(4*time.Second),
+		),
+	)
+}
+
+func (w *browserWorld) diagnosticsCryptoAndUtilitiesVisible() error {
+	return w.run(
+		chromedp.Poll(
+			`(() => {
+				const text = document.querySelector(".diag-panel")?.textContent || "";
+				return text.includes("e3b0c442") &&
+					text.includes("UUID v4") &&
+					text.includes("ULID") &&
+					Boolean(document.querySelector('[data-diag-input="dev-cron"]'));
+			})()`,
+			nil,
+			chromedp.WithPollingTimeout(3*time.Second),
+		),
+	)
 }

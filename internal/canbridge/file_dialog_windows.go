@@ -11,17 +11,31 @@ import (
 )
 
 const chooseFilePowerShell = `
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 Add-Type -AssemblyName System.Windows.Forms
+$owner = New-Object System.Windows.Forms.Form
+$owner.TopMost = $true
+$owner.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterScreen
 $dialog = New-Object System.Windows.Forms.OpenFileDialog
 $dialog.Title = $env:CANBRIDGE_DIALOG_TITLE
 $dialog.Filter = $env:CANBRIDGE_DIALOG_FILTER
-if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
-	[Console]::Out.Write($dialog.FileName)
+$dialog.RestoreDirectory = $true
+try {
+	if ($dialog.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) {
+		[Console]::Out.Write($dialog.FileName)
+	}
+} finally {
+	$dialog.Dispose()
+	$owner.Dispose()
 }
 `
 
 const saveFilePowerShell = `
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 Add-Type -AssemblyName System.Windows.Forms
+$owner = New-Object System.Windows.Forms.Form
+$owner.TopMost = $true
+$owner.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterScreen
 $dialog = New-Object System.Windows.Forms.SaveFileDialog
 $dialog.Title = $env:CANBRIDGE_DIALOG_TITLE
 $dialog.Filter = $env:CANBRIDGE_DIALOG_FILTER
@@ -29,8 +43,14 @@ $dialog.FileName = $env:CANBRIDGE_DIALOG_DEFAULT_FILENAME
 $dialog.DefaultExt = $env:CANBRIDGE_DIALOG_DEFAULT_EXTENSION
 $dialog.AddExtension = $true
 $dialog.OverwritePrompt = $true
-if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
-	[Console]::Out.Write($dialog.FileName)
+$dialog.RestoreDirectory = $true
+try {
+	if ($dialog.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) {
+		[Console]::Out.Write($dialog.FileName)
+	}
+} finally {
+	$dialog.Dispose()
+	$owner.Dispose()
 }
 `
 

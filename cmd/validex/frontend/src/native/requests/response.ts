@@ -1,5 +1,6 @@
 import { html, type TrustedHTMLFragment } from "../../core/dom.js";
 import { icon, type IconName } from "../../core/icons.js";
+import { getJSONPalette } from "../../features/json-lab/palette.js";
 import {
   RESPONSE_BODY_PREVIEW_MAX_CHARACTERS,
   responseBodyViewModel,
@@ -594,6 +595,7 @@ function responseBodyViewer(
       </div>
       <pre
         class="response-code"
+        data-json-palette="${getJSONPalette()}"
         tabindex="0"
         aria-label="${viewLabel}: ${formatLabel}"
       ><code>${responseSyntaxMarkup(view)}</code></pre>

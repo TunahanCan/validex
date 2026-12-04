@@ -269,6 +269,8 @@ const englishDiagnosticContexts = {
     "Actuator mappings could not be read",
   "backend.error.diagnostics.environments.compare":
     "Environment comparison could not be completed",
+  "backend.error.diagnostics.jwt.verify":
+    "JWT verification could not be completed",
   "backend.error.diagnostics.threadDump.analyze":
     "Thread dump could not be analyzed",
   "backend.error.diagnostics.traceLog.search":
@@ -287,6 +289,7 @@ const turkishDiagnosticContexts = {
     "Actuator mappings okunamadı",
   "backend.error.diagnostics.environments.compare":
     "Ortam karşılaştırması tamamlanamadı",
+  "backend.error.diagnostics.jwt.verify": "JWT doğrulaması tamamlanamadı",
   "backend.error.diagnostics.threadDump.analyze":
     "Thread dump analiz edilemedi",
   "backend.error.diagnostics.traceLog.search":
@@ -381,6 +384,11 @@ const englishErrorCatalog = {
     englishDiagnosticContexts,
     englishDiagnosticClasses,
   ),
+  "backend.error.diagnostics.jwt.verify.unsafeMethod": {
+    title: englishDiagnosticContexts["backend.error.diagnostics.jwt.verify"],
+    message: "Explicit consent is required before retrieving a remote JWKS URL.",
+    hint: "Review the HTTPS JWKS URL, then enable remote JWKS access deliberately.",
+  },
 } as const;
 
 const turkishErrorCatalog = {
@@ -389,6 +397,11 @@ const turkishErrorCatalog = {
     turkishDiagnosticContexts,
     turkishDiagnosticClasses,
   ),
+  "backend.error.diagnostics.jwt.verify.unsafeMethod": {
+    title: turkishDiagnosticContexts["backend.error.diagnostics.jwt.verify"],
+    message: "Uzak JWKS URL’si alınmadan önce açık onay gerekiyor.",
+    hint: "HTTPS JWKS URL’sini inceleyin, ardından uzak JWKS erişimine bilinçli olarak izin verin.",
+  },
 } as const;
 
 export const backendToolsErrorMessageKeys = new Set<string>(

@@ -24,12 +24,16 @@ const (
 type collectionSteps struct {
 	world *browserWorld
 
-	deletingCollectionID string
-	savedRequestID       string
-	moveRequestID        string
-	moveSourceID         string
-	moveDestinationID    string
-	importedEndpointID   string
+	deletingCollectionID        string
+	savedRequestID              string
+	moveRequestID               string
+	moveSourceID                string
+	moveDestinationID           string
+	duplicateRequestSourceID    string
+	duplicatedRequestID         string
+	duplicateCollectionSourceID string
+	duplicatedCollectionID      string
+	importedEndpointID          string
 }
 
 type collectionLibraryDocumentFixture struct {
@@ -152,6 +156,22 @@ func registerCollectionSteps(context *godog.ScenarioContext, world *browserWorld
 	context.Step(
 		`^reopening the moved request still restores its data$`,
 		steps.reopenMovedRequestRestoresData,
+	)
+	context.Step(
+		`^I duplicate the saved request "([^"]+)"$`,
+		steps.duplicateSavedRequest,
+	)
+	context.Step(
+		`^an independent "([^"]+)" request is persisted beside it$`,
+		steps.duplicatedSavedRequestIsPersisted,
+	)
+	context.Step(
+		`^I duplicate the "([^"]+)" collection$`,
+		steps.duplicateCollection,
+	)
+	context.Step(
+		`^an independent "([^"]+)" collection preserves all child requests$`,
+		steps.duplicatedCollectionPreservesRequests,
 	)
 	context.Step(
 		`^the collection file picker returns a Postman v2\.1 collection$`,
@@ -1067,6 +1087,247 @@ func (s *collectionSteps) reopenMovedRequestRestoresData() error {
 	return nil
 }
 
+func (s *collectionSteps) duplicateSavedRequest(name string) error {
+	sourceID, err := collectionNamedItemID(s.world, "request", name)
+	if err != nil {
+		return err
+	}
+	if sourceID == "" {
+		return fmt.Errorf("saved request %q was not found for duplication", name)
+	}
+	before, err := requestBridgeCallCount(s.world, "SaveCollectionLibrary")
+	if err != nil {
+		return err
+	}
+	if err := collectionOpenLibraryMenu(s.world, "request", sourceID); err != nil {
+		return err
+	}
+	if err := collectionChooseMenuItem(s.world, "Duplicate"); err != nil {
+		return err
+	}
+	duplicateName := name + " copy"
+	if err := collectionWaitForNamedRequest(s.world, duplicateName); err != nil {
+		return err
+	}
+	duplicateID, err := collectionNamedItemID(
+		s.world,
+		"request",
+		duplicateName,
+	)
+	if err != nil {
+		return err
+	}
+	if duplicateID == "" || duplicateID == sourceID {
+		return fmt.Errorf(
+			"duplicated request ID %q is not independent from source %q",
+			duplicateID,
+			sourceID,
+		)
+	}
+	s.duplicateRequestSourceID = sourceID
+	s.duplicatedRequestID = duplicateID
+	if err := requestWaitFor(
+		s.world,
+		fmt.Sprintf(
+			`document.activeElement?.getAttribute("data-focus") === %s`,
+			requestJSON("library:request:"+sourceID),
+		),
+		"source saved request focus after duplication",
+	); err != nil {
+		return err
+	}
+	return requestWaitFor(
+		s.world,
+		fmt.Sprintf(
+			`globalThis.__VALIDEX_E2E__.calls.filter(
+				(call) => call.method === "SaveCollectionLibrary"
+			).length > %d`,
+			before,
+		),
+		"persisted saved request duplication",
+	)
+}
+
+func (s *collectionSteps) duplicatedSavedRequestIsPersisted(name string) error {
+	document, err := collectionLatestPersistedDocument(s.world)
+	if err != nil {
+		return err
+	}
+	var source, duplicate *struct {
+		ID           string `json:"id"`
+		CollectionID string `json:"collectionId"`
+		Name         string `json:"name"`
+		Method       string `json:"method"`
+		URL          string `json:"url"`
+		Body         string `json:"body"`
+		Literal      bool   `json:"literalValues"`
+	}
+	for index := range document.State.Requests {
+		request := &document.State.Requests[index]
+		if request.ID == s.duplicateRequestSourceID {
+			source = request
+		}
+		if request.ID == s.duplicatedRequestID {
+			duplicate = request
+		}
+	}
+	if source == nil || duplicate == nil {
+		return fmt.Errorf(
+			"persistent duplicated request pair is incomplete: source %q, duplicate %q",
+			s.duplicateRequestSourceID,
+			s.duplicatedRequestID,
+		)
+	}
+	if duplicate.Name != name ||
+		duplicate.ID == source.ID ||
+		duplicate.CollectionID != source.CollectionID ||
+		duplicate.Method != source.Method ||
+		duplicate.URL != source.URL ||
+		duplicate.Body != source.Body ||
+		duplicate.Literal != source.Literal {
+		return fmt.Errorf(
+			"persistent duplicated request does not match its source: source %+v, duplicate %+v",
+			*source,
+			*duplicate,
+		)
+	}
+	return nil
+}
+
+func (s *collectionSteps) duplicateCollection(name string) error {
+	sourceID, err := collectionNamedItemID(s.world, "collection", name)
+	if err != nil {
+		return err
+	}
+	if sourceID == "" {
+		return fmt.Errorf("collection %q was not found for duplication", name)
+	}
+	before, err := requestBridgeCallCount(s.world, "SaveCollectionLibrary")
+	if err != nil {
+		return err
+	}
+	if err := collectionOpenLibraryMenu(s.world, "collection", sourceID); err != nil {
+		return err
+	}
+	if err := collectionChooseMenuItem(s.world, "Duplicate"); err != nil {
+		return err
+	}
+	duplicateName := name + " copy"
+	if err := collectionWaitForNamedCollection(s.world, duplicateName); err != nil {
+		return err
+	}
+	duplicateID, err := collectionNamedItemID(
+		s.world,
+		"collection",
+		duplicateName,
+	)
+	if err != nil {
+		return err
+	}
+	if duplicateID == "" || duplicateID == sourceID {
+		return fmt.Errorf(
+			"duplicated collection ID %q is not independent from source %q",
+			duplicateID,
+			sourceID,
+		)
+	}
+	s.duplicateCollectionSourceID = sourceID
+	s.duplicatedCollectionID = duplicateID
+	if err := requestWaitFor(
+		s.world,
+		fmt.Sprintf(
+			`document.activeElement?.getAttribute("data-focus") === %s`,
+			requestJSON("library:collection:"+sourceID),
+		),
+		"source collection focus after duplication",
+	); err != nil {
+		return err
+	}
+	return requestWaitFor(
+		s.world,
+		fmt.Sprintf(
+			`globalThis.__VALIDEX_E2E__.calls.filter(
+				(call) => call.method === "SaveCollectionLibrary"
+			).length > %d`,
+			before,
+		),
+		"persisted collection duplication",
+	)
+}
+
+func (s *collectionSteps) duplicatedCollectionPreservesRequests(name string) error {
+	document, err := collectionLatestPersistedDocument(s.world)
+	if err != nil {
+		return err
+	}
+	var duplicateCollectionID string
+	for _, collection := range document.State.Collections {
+		if collection.ID == s.duplicatedCollectionID && collection.Name == name {
+			duplicateCollectionID = collection.ID
+			break
+		}
+	}
+	if duplicateCollectionID == "" ||
+		duplicateCollectionID == s.duplicateCollectionSourceID {
+		return fmt.Errorf(
+			"persistent duplicated collection %q is missing or reuses source identity",
+			name,
+		)
+	}
+
+	sourceRequests := map[string]struct {
+		ID      string
+		Method  string
+		URL     string
+		Body    string
+		Literal bool
+	}{}
+	var duplicates []struct {
+		ID           string `json:"id"`
+		CollectionID string `json:"collectionId"`
+		Name         string `json:"name"`
+		Method       string `json:"method"`
+		URL          string `json:"url"`
+		Body         string `json:"body"`
+		Literal      bool   `json:"literalValues"`
+	}
+	for _, request := range document.State.Requests {
+		if request.CollectionID == s.duplicateCollectionSourceID {
+			sourceRequests[request.Name] = struct {
+				ID      string
+				Method  string
+				URL     string
+				Body    string
+				Literal bool
+			}{request.ID, request.Method, request.URL, request.Body, request.Literal}
+		}
+		if request.CollectionID == duplicateCollectionID {
+			duplicates = append(duplicates, request)
+		}
+	}
+	if len(sourceRequests) == 0 || len(duplicates) != len(sourceRequests) {
+		return fmt.Errorf(
+			"duplicated collection request count = %d, want %d",
+			len(duplicates),
+			len(sourceRequests),
+		)
+	}
+	for _, duplicate := range duplicates {
+		source, ok := sourceRequests[duplicate.Name]
+		if !ok || duplicate.ID == source.ID ||
+			duplicate.Method != source.Method ||
+			duplicate.URL != source.URL ||
+			duplicate.Body != source.Body ||
+			duplicate.Literal != source.Literal {
+			return fmt.Errorf(
+				"duplicated collection child does not match its source: %+v",
+				duplicate,
+			)
+		}
+	}
+	return nil
+}
+
 func (s *collectionSteps) collectionFilePickerReturnsPostman() error {
 	return requestConfigureBridgeCall(
 		s.world,
@@ -1621,6 +1882,19 @@ func collectionWaitForNamedCollection(world *browserWorld, name string) error {
 	)
 }
 
+func collectionWaitForNamedRequest(world *browserWorld, name string) error {
+	return requestWaitFor(
+		world,
+		fmt.Sprintf(
+			`[...document.querySelectorAll(
+				'[data-action="open-saved-request"] .tree-label'
+			)].some((element) => element.textContent?.trim() === %s)`,
+			requestJSON(name),
+		),
+		"saved request "+name,
+	)
+}
+
 func collectionEnsureSidebarVisible(world *browserWorld) error {
 	var hidden bool
 	if err := world.run(chromedp.Evaluate(
@@ -1680,6 +1954,32 @@ func collectionOpenLibraryMenu(
 		return err
 	}
 	return requestWaitVisible(world, `.native-menu[role="menu"]`)
+}
+
+func collectionChooseMenuItem(world *browserWorld, label string) error {
+	var clicked bool
+	if err := world.run(chromedp.Evaluate(
+		fmt.Sprintf(
+			`(() => {
+				const item = [...document.querySelectorAll(
+					'.native-menu [role="menuitem"]'
+				)].find(
+					(candidate) => candidate.textContent?.trim() === %s
+				);
+				if (!(item instanceof HTMLElement)) return false;
+				item.click();
+				return true;
+			})()`,
+			requestJSON(label),
+		),
+		&clicked,
+	)); err != nil {
+		return err
+	}
+	if !clicked {
+		return fmt.Errorf("library menu action %q was not found", label)
+	}
+	return nil
 }
 
 func collectionSetChecked(

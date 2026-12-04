@@ -100,9 +100,11 @@ func TestRunInterpolatesScopesExecutesSequentiallyAndEvaluatesAssertions(t *test
 		t.Fatalf("sender order = %#v", received)
 	}
 	if received[0].Method != http.MethodPost ||
-		len(received[0].Headers) != 1 ||
+		len(received[0].Headers) != 2 ||
 		received[0].Headers[0].Name != "Authorization" ||
 		received[0].Headers[0].Value != "Bearer runtime-token" ||
+		received[0].Headers[1].Name != "Content-Type" ||
+		received[0].Headers[1].Value != "application/json" ||
 		string(received[0].Body) != `{"source":"request"}` {
 		t.Fatalf("prepared first request = %#v, body %q", received[0], received[0].Body)
 	}

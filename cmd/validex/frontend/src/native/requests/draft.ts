@@ -9,6 +9,7 @@ export interface RequestDraft {
   body: string;
   headers: KeyValue[];
   literalValues?: boolean;
+  insecureSkipVerify?: boolean;
 }
 
 export type RequestDraftField = keyof RequestDraft;
@@ -22,6 +23,7 @@ export function cloneRequestDraft(
     body: source.body,
     headers: source.headers.map((header) => ({ ...header })),
     literalValues: source.literalValues,
+    insecureSkipVerify: source.insecureSkipVerify,
   };
 }
 
@@ -34,7 +36,8 @@ export function requestDraftMatchesTab(
     draft.url === tab.url &&
     draft.body === tab.body &&
     JSON.stringify(draft.headers) === JSON.stringify(tab.headers) &&
-    Boolean(draft.literalValues) === Boolean(tab.literalValues)
+    Boolean(draft.literalValues) === Boolean(tab.literalValues) &&
+    Boolean(draft.insecureSkipVerify) === Boolean(tab.insecureSkipVerify)
   );
 }
 
@@ -64,6 +67,13 @@ export function requestDraftPatchForFields(
     Boolean(draft.literalValues) !== Boolean(tab.literalValues)
   ) {
     patch.literalValues = Boolean(draft.literalValues);
+  }
+  if (
+    fields.has("insecureSkipVerify") &&
+    Boolean(draft.insecureSkipVerify) !==
+      Boolean(tab.insecureSkipVerify)
+  ) {
+    patch.insecureSkipVerify = Boolean(draft.insecureSkipVerify);
   }
   return Object.keys(patch).length > 0 ? patch : undefined;
 }

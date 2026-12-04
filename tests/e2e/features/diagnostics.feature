@@ -1,31 +1,52 @@
 @e2e @diagnostics
-Feature: Diagnose backend and runtime behavior
-  As an API developer
-  I want each diagnostics tool to produce actionable results
-  So that service failures can be investigated from one workspace
+Feature: Operate Backend Lab and URL performance diagnostics
+  As a backend developer
+  I want MCP inspection, local webhook catching and replay, safe AI debug redaction, and offline auth/crypto tools in one workspace
+  So that modern API and AI-era backend integrations can be verified locally
 
   Background:
     Given Validex is running with a deterministic native bridge
     And I am in the "Diagnostics" workspace
 
-  @happy-path
-  Scenario Outline: Complete the primary workflow in every diagnostics mode
-    When I open the "<mode>" diagnostics mode
-    And I provide the "<input>" diagnostics fixture
-    And I run the "<operation>" diagnostics operation
-    Then the diagnostics result shows the "<result>" summary
-    And a successful diagnostics status is announced
+  @mcp @happy-path
+  Scenario: Connect to an MCP server, inspect tools, and execute a tool call
+    When I open the "MCP" diagnostics mode
+    And I connect and inspect the MCP server
+    Then the MCP inspector lists the discovered tools and form schema
+    When I execute the selected MCP tool
+    Then the MCP call result and JSON-RPC wire transcript are shown
     And the diagnostics workspace has no uncaught frontend error
 
-    Examples:
-      | mode         | input                       | operation                 | result                    |
-      | Spring       | Spring ProblemDetail response | analyze Spring response      | HTTP and error advice      |
-      | JWT          | valid JWT token               | decode JWT                   | header payload and claims  |
-      | Runtime      | Actuator endpoint             | capture runtime snapshot     | components and metrics     |
-      | Environments | three environment targets     | compare environments         | response differences       |
-      | Thread       | blocked thread dump           | analyze thread dump          | thread states              |
-      | Logs         | trace-bearing log text        | search trace logs            | matching log lines         |
-      | Coverage     | known and observed endpoints  | calculate endpoint coverage  | coverage totals            |
+  @webhook @happy-path
+  Scenario: Capture a sample webhook, verify HMAC signature, and replay double delivery
+    When I open the "Webhook" diagnostics mode
+    And I start the local webhook catcher and send a sample Stripe webhook
+    Then the captured webhook appears in the inbox with its headers and payload
+    When I verify the webhook HMAC signature and run a double-delivery replay
+    Then the HMAC verification passes and two consistent replay attempts are reported
+    And the diagnostics workspace has no uncaught frontend error
+
+  @safe-ai @security @happy-path
+  Scenario: Redact secrets locally into an AI-safe Markdown debug bundle
+    When I open the "Safe AI" diagnostics mode
+    And I redact a secret-bearing trace in Safe AI Debug Export
+    Then the Safe AI output masks tokens and secrets in Markdown
+    And the diagnostics workspace has no uncaught frontend error
+
+  @jwt @security
+  Scenario: Decode a JWT offline and verify its signature with PEM
+    When I open the "JWT" diagnostics mode
+    And I provide the "JWT verification inputs" diagnostics fixture
+    When I run the "verify JWT" diagnostics operation
+    Then the diagnostics result shows the "verified JWT signature" summary
+    And the diagnostics workspace has no uncaught frontend error
+
+  @crypto @happy-path
+  Scenario: Compute an offline HMAC digest and inspect developer utilities
+    When I open the "Crypto" diagnostics mode
+    And I compute an offline HMAC-SHA256 digest
+    Then the crypto output and UUID/ULID/Cron utilities are visible
+    And the diagnostics workspace has no uncaught frontend error
 
   @performance @happy-path
   Scenario Outline: Run a detailed URL benchmark in its own workspace
@@ -53,35 +74,6 @@ Feature: Diagnose backend and runtime behavior
     Then the URL benchmark reports both samples and a fifty percent error rate
     And the diagnostics workspace has no uncaught frontend error
 
-  @runtime
-  Scenario: Capture a runtime baseline and compare a later snapshot
-    Given I am in the "Runtime" diagnostics mode
-    And the bridge has two deterministic Actuator snapshots
-    When I capture a runtime baseline
-    Then the baseline is retained and its successful capture is announced
-    When I capture the next runtime snapshot
-    Then metric deltas are shown relative to the retained baseline
-    When I clear the runtime baseline
-    Then the next capture is presented as a standalone snapshot
-
-  @concurrency @error
-  Scenario: Ignore a stale diagnostics response after input changes
-    Given a diagnostics bridge operation is still in progress
-    When I change an input that belongs to the pending operation
-    And the previous bridge operation completes
-    Then its stale result is not rendered
-    And the operation is reported as stale
-    And the edited input value and focus are preserved
-
-  @concurrency @i18n
-  Scenario: Ignore a stale diagnostics response after changing locale
-    Given a diagnostics bridge operation is still in progress
-    When I switch Diagnostics to the opposite locale while it is busy
-    Then Diagnostics is idle and reports the stale operation in the new locale
-    When the previous bridge operation completes
-    Then its stale result is not rendered
-    And Diagnostics stays idle after the stale bridge completion
-
   @performance @cancellation @error @i18n
   Scenario Outline: Retry URL performance cancellation when the backend rejects Stop
     Given Diagnostics uses the "<locale>" locale
@@ -99,13 +91,3 @@ Feature: Diagnose backend and runtime behavior
       | locale  |
       | English |
       | Türkçe  |
-
-  @active-request @helper-actions
-  Scenario: Reuse active request data and recorded coverage
-    Given an active request has diagnostics response data
-    When I load the active response into Spring diagnostics
-    Then its body, status, and headers populate the Spring inputs
-    When I use the active trace identifier in log diagnostics
-    Then the exact trace identifier populates the log search
-    When I analyze recorded endpoint coverage
-    Then the recorded coverage call and result are rendered correctly

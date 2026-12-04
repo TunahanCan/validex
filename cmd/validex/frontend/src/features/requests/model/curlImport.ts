@@ -42,14 +42,13 @@ const warningFlags = new Map<string, CurlImportWarning>([
   ["--http2", "http_version"],
   ["--http2-prior-knowledge", "http_version"],
   ["--http3", "http_version"],
-  ["--insecure", "tls_policy"],
   ["--location", "redirect_policy"],
   ["--location-trusted", "redirect_policy"],
   ["--path-as-is", "path_as_is"],
   ["-0", "http_version"],
   ["-L", "redirect_policy"],
-  ["-k", "tls_policy"],
 ]);
+const insecureFlags = new Set(["--insecure", "-k"]);
 
 export type CurlImportWarning =
   | "accept_encoding"
@@ -57,8 +56,7 @@ export type CurlImportWarning =
   | "globoff"
   | "http_version"
   | "path_as_is"
-  | "redirect_policy"
-  | "tls_policy";
+  | "redirect_policy";
 
 export type CurlImportErrorCode =
   | "empty"
@@ -99,6 +97,7 @@ export interface ImportedCurlRequest {
   url: string;
   headers: ImportedCurlHeader[];
   body: string;
+  insecureSkipVerify?: boolean;
   warnings: CurlImportWarning[];
 }
 
@@ -623,6 +622,7 @@ export function parseCurlBash(source: string): ImportedCurlRequest {
   let useGet = false;
   let useHead = false;
   let usedJSON = false;
+  let insecureSkipVerify = false;
   let hasURL = false;
   let index = 1;
 
@@ -672,6 +672,10 @@ export function parseCurlBash(source: string): ImportedCurlRequest {
       } else if (/^-[gikLNsSv]+$/.test(token)) {
         for (const flag of token.slice(1)) {
           const short = `-${flag}`;
+          if (insecureFlags.has(short)) {
+            insecureSkipVerify = true;
+            continue;
+          }
           const warning = warningFlags.get(short);
           if (warning) addWarning(warnings, warning);
         }
@@ -681,6 +685,11 @@ export function parseCurlBash(source: string): ImportedCurlRequest {
     }
 
     if (noEffectFlags.has(option)) {
+      index += 1;
+      continue;
+    }
+    if (insecureFlags.has(option)) {
+      insecureSkipVerify = true;
       index += 1;
       continue;
     }
@@ -904,6 +913,7 @@ export function parseCurlBash(source: string): ImportedCurlRequest {
     url,
     headers: normalizedHeaders,
     body,
+    ...(insecureSkipVerify ? { insecureSkipVerify: true } : {}),
     warnings: [...warnings],
   };
 }

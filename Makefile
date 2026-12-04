@@ -1,109 +1,222 @@
+GO ?= go
 APP_DIR := cmd/validex
-BACKEND_DIR := cmd/validex-backend
 CLI_DIR := cmd/validex-cli
-FRONTEND_DIR := $(APP_DIR)/frontend
+BUILD_TOOL := ./cmd/validex-build
 BUILD_ROOT := build
 BUILD_DIR := $(BUILD_ROOT)/bin
-NPM_STAMP := $(APP_DIR)/node_modules/.validex-deps-stamp
-DEV_HOST := 127.0.0.1
-DEV_PREFERRED_PORT := 34116
-HOST_GOOS := $(shell go env GOOS)
-APP_HOST_GOOS := $(shell go env GOHOSTOS)
+TEST_ARTIFACT_DIR ?= $(abspath $(BUILD_ROOT)/test-artifacts)
+GO_TEST_ARTIFACT_DIR := $(TEST_ARTIFACT_DIR)/go
+E2E_TEST_ARTIFACT_DIR := $(TEST_ARTIFACT_DIR)/e2e
+GOTESTSUM_VERSION ?= v1.12.3
+GOTESTSUM := $(GO) run gotest.tools/gotestsum@$(GOTESTSUM_VERSION)
+HOST_GOOS := $(shell $(GO) env GOOS)
+HOST_GOARCH := $(shell $(GO) env GOARCH)
+APP_HOST_GOOS := $(shell $(GO) env GOHOSTOS)
 APP_ID := com.validex.Validex
 THIRD_PARTY_NOTICES := THIRD_PARTY_NOTICES.md
 LINUX_INSTALL_PREFIX ?= $(HOME)/.local
-NPM ?= $(if $(shell command -v npm 2>/dev/null),npm,$(if $(shell command -v corepack 2>/dev/null),corepack npm,npm))
+
+VERSION_FILE := internal/appidentity/VERSION
+VERSION ?= $(strip $(shell cat $(VERSION_FILE)))
+REVISION := $(shell git rev-parse --short=12 HEAD 2>/dev/null || echo unknown)
+BASE_LDFLAGS := -s -w -X validex/internal/appidentity.Version=$(VERSION) -X validex/internal/appidentity.Revision=$(REVISION)
+WINDOWS_GUI_LDFLAGS := $(BASE_LDFLAGS) -H=windowsgui
+
+# Windows ortamindaki yerlesik OS=Windows_NT degiskenini yok say.
+REQUESTED_OS := $(if $(filter Windows_NT,$(OS)),,$(OS))
+TARGET_OS := $(if $(REQUESTED_OS),$(REQUESTED_OS),$(HOST_GOOS))
+TARGET_ARCH := $(if $(ARCH),$(ARCH),$(if $(filter $(TARGET_OS),$(HOST_GOOS)),$(HOST_GOARCH),amd64))
+WIN_ARCH := $(if $(ARCH),$(ARCH),amd64)
 
 ifeq ($(HOST_GOOS),windows)
-BACKEND_BINARY := $(BUILD_DIR)/validex-backend.exe
+DESKTOP_BINARY := $(BUILD_DIR)/validex.exe
+SERVER_BINARY := $(BUILD_DIR)/validex-server.exe
 CLI_BINARY := $(BUILD_DIR)/validex-cli.exe
+DESKTOP_LDFLAGS := $(WINDOWS_GUI_LDFLAGS)
 else
-BACKEND_BINARY := $(BUILD_DIR)/validex-backend
+DESKTOP_BINARY := $(BUILD_DIR)/validex
+SERVER_BINARY := $(BUILD_DIR)/validex-server
 CLI_BINARY := $(BUILD_DIR)/validex-cli
+DESKTOP_LDFLAGS := $(BASE_LDFLAGS)
 endif
 
-.PHONY: check-node-tools deps dev build build-backend build-cli linux_app windows_app macos_app cache_del install-linux test test-e2e test-production
+ifeq ($(TARGET_OS),windows)
+TARGET_SERVER_BINARY := $(BUILD_DIR)/validex-server-$(TARGET_OS)-$(TARGET_ARCH).exe
+else
+TARGET_SERVER_BINARY := $(BUILD_DIR)/validex-server-$(TARGET_OS)-$(TARGET_ARCH)
+endif
 
-check-node-tools:
-	@command -v node >/dev/null 2>&1 || { echo "Node.js is required but was not found in PATH." >&2; exit 1; }
-	@cd $(APP_DIR) && $(NPM) --version >/dev/null 2>&1 || { echo "npm is required; install npm or make Corepack available." >&2; exit 1; }
+DMG_FILE := $(BUILD_DIR)/Validex-$(VERSION)-$(HOST_GOARCH).dmg
+HOST ?= 127.0.0.1
+PORT ?= 0
+SERVER_STATE_FILE := $(BUILD_DIR)/validex-server.json
+SERVER_LOG_FILE := $(BUILD_DIR)/validex-server.log
 
-deps: check-node-tools $(NPM_STAMP)
+.PHONY: help version clean cache_del frontend frontend-dev dev build-server build-server-exe server server-stop server-status build build-cli build-cli-exe build-desktop build-dmg build-exe build-windows windows check-macos build-macos macos linux_app windows_app macos_app portable portable-windows portable-server install-linux test test-report test-go-report test-e2e test-e2e-report test-race lint test-production ci prepare-test-artifacts
 
-$(NPM_STAMP): $(APP_DIR)/package.json $(APP_DIR)/package-lock.json
-	cd $(APP_DIR) && $(NPM) ci
-	touch $(NPM_STAMP)
+version:
+	@echo "$(VERSION)"
 
-build-backend:
-	node $(APP_DIR)/scripts/build-go.mjs backend
+help:
+	@echo "Validex Makefile Komutlari (Saf Go + Wails v3 + esbuild)"
+	@echo "--------------------------------------------------------"
+	@echo "  make clean              Tum build dosyalari, test/cache artifaktlari ve gecici dosyalari siler"
+	@echo "  make dev                Gelistirme modunda arayuzu derler ve uygulamayi acar"
+	@echo "  make build              Isletim sistemini otomatik algilar ve masaustu paketini uretir:"
+	@echo "                            • macOS   -> Validex.app + Validex-$(VERSION)-$(HOST_GOARCH).dmg"
+	@echo "                            • Windows -> validex.exe"
+	@echo "                            • Linux   -> validex"
+	@echo "  make server             Arka planda bos porttan yerel HTTP sunucusu baslatir"
+	@echo "  make server-status      Arka plandaki sunucunun durumunu ve URL'sini gosterir"
+	@echo "  make server-stop        Arka plandaki Validex sunucusunu temizce durdurur"
+	@echo "  make portable-server    Tikla-calistir portable sunucu paketi uretir (mevcut OS'u algilar)"
+	@echo "                            • Hedef secmek icin: make portable-server OS=windows"
+	@echo "                            •                    make portable-server OS=linux ARCH=amd64"
+	@echo "                            •                    make portable-server OS=darwin ARCH=arm64"
+	@echo "  make portable           Mevcut platform icin masaustu portable paketi uretir"
+	@echo "  make build-cli          Bagimsiz validex-cli komut satiri aracini derler"
+	@echo "  make build-dmg          macOS icin imzali Validex.app ve .dmg paketi uretir"
+	@echo "  make build-exe          Windows icin validex.exe uretir (varsayilan ARCH=amd64)"
+	@echo "  make build-windows      Windows icin tum ciktilari tek seferde uretir (alias: make windows):"
+	@echo "                            • validex.exe, validex-server.exe, validex-cli.exe"
+	@echo "                            • Masaustu Portable (.zip) + Sunucu Portable (.zip)"
+	@echo "                            • ARM64 icin: make build-windows ARCH=arm64"
+	@echo "  make build-macos        macOS icin tum ciktilari tek seferde uretir (alias: make macos):"
+	@echo "                            • Validex.app, .dmg, validex, validex-server, validex-cli"
+	@echo "                            • Masaustu Portable (.zip) + Sunucu Portable (.zip)"
+	@echo "  make test               Arayuzu derler ve tum Go birim testlerini calistirir"
+	@echo "  make lint               go vet ile tum paketleri denetler"
+
+clean: server-stop
+	$(GO) run $(BUILD_TOOL) clean
+	$(GO) clean -testcache
+
+cache_del: clean
+
+frontend:
+	$(GO) run $(BUILD_TOOL) frontend
+
+frontend-dev:
+	$(GO) run $(BUILD_TOOL) frontend -dev
 
 build-cli:
-	node $(APP_DIR)/scripts/build-go.mjs cli
+	@mkdir -p $(BUILD_DIR)
+	$(GO) build -trimpath -ldflags "$(BASE_LDFLAGS)" -o $(CLI_BINARY) ./$(CLI_DIR)
 
-dev: deps build-backend
-	cd $(APP_DIR) && $(NPM) run electron:build
-	@set -eu; \
-	dev_port="$$(node "$(FRONTEND_DIR)/scripts/find-port.mjs" "$(DEV_PREFERRED_PORT)")"; \
-	dev_url="http://$(DEV_HOST):$$dev_port"; \
-	( cd $(FRONTEND_DIR) && exec node scripts/dev.mjs --host "$(DEV_HOST)" --port "$$dev_port" ) & \
-	frontend_pid=$$!; \
-	cleanup() { \
-		if [ -n "$$frontend_pid" ]; then \
-			cleanup_pid="$$frontend_pid"; \
-			frontend_pid=""; \
-			kill "$$cleanup_pid" 2>/dev/null || true; \
-			wait "$$cleanup_pid" 2>/dev/null || true; \
-		fi; \
-	}; \
-	trap cleanup EXIT; \
-	trap 'exit 130' INT; \
-	trap 'exit 143' TERM; \
-	attempt=0; \
-	until curl --fail --silent --show-error "$$dev_url" >/dev/null 2>&1; do \
-		attempt=$$((attempt + 1)); \
-		if ! kill -0 "$$frontend_pid" 2>/dev/null; then \
-			wait "$$frontend_pid"; \
-			exit 1; \
-		fi; \
-		if [ "$$attempt" -ge 100 ]; then \
-			echo "TypeScript development server did not start at $$dev_url" >&2; \
-			exit 1; \
-		fi; \
-		sleep 0.1; \
-	done; \
-	cd $(APP_DIR); \
-	unset ELECTRON_RUN_AS_NODE; \
-	$(NPM) run start -- \
-		"--dev-url=$$dev_url" \
-		"--backend=$(abspath $(BACKEND_BINARY))"
-
-build: deps build-cli build-backend
-	cd $(FRONTEND_DIR) && node scripts/build.mjs
-	cd $(APP_DIR) && $(NPM) run electron:build
+build-desktop: frontend
+	@mkdir -p $(BUILD_DIR)
+	$(GO) build -tags production -trimpath -ldflags "$(DESKTOP_LDFLAGS)" -o $(DESKTOP_BINARY) ./$(APP_DIR)
 ifeq ($(HOST_GOOS),darwin)
-	node $(APP_DIR)/scripts/build-mac-icon.mjs
+	$(GO) run $(BUILD_TOOL) mac-app -binary $(DESKTOP_BINARY) -version $(VERSION) -out $(BUILD_DIR)/Validex.app
 endif
-	node $(APP_DIR)/scripts/package-electron.mjs
+
+# Otomatik OS algilamali masaustu derlemesi:
+# - macOS   -> build/bin/Validex.app + build/bin/Validex-<version>-<arch>.dmg
+# - Windows -> build/bin/validex.exe
+# - Linux   -> build/bin/validex
+build: build-desktop
+ifeq ($(HOST_GOOS),darwin)
+	$(GO) run $(BUILD_TOOL) mac-dmg -app $(BUILD_DIR)/Validex.app -version $(VERSION) -arch $(HOST_GOARCH) -out $(DMG_FILE)
+	@echo "=> macOS ciktilari hazir: $(BUILD_DIR)/Validex.app ve $(DMG_FILE)"
+else ifeq ($(HOST_GOOS),windows)
+	@echo "=> Windows ciktisi hazir: $(DESKTOP_BINARY)"
+else
+	@echo "=> Linux ciktisi hazir: $(DESKTOP_BINARY)"
+endif
+
+build-dmg:
+	@test "$(APP_HOST_GOOS)" = "darwin" || { echo "build-dmg yalnizca macOS uzerinde calistirilabilir." >&2; exit 1; }
+	$(MAKE) build
+
+build-exe: frontend
+	@mkdir -p $(BUILD_DIR)
+	GOOS=windows GOARCH=$(WIN_ARCH) CGO_ENABLED=0 $(GO) build -tags production -trimpath -ldflags "$(WINDOWS_GUI_LDFLAGS)" -o $(BUILD_DIR)/validex.exe ./$(APP_DIR)
+	@echo "=> Windows ($(WIN_ARCH)) masaustu ciktisi hazir: $(BUILD_DIR)/validex.exe"
+
+dev: frontend-dev
+	$(GO) run ./$(APP_DIR)
+
+build-server: frontend
+	@mkdir -p $(BUILD_DIR)
+	CGO_ENABLED=0 $(GO) build -tags "production serveronly" -trimpath -ldflags "$(BASE_LDFLAGS)" -o $(SERVER_BINARY) ./$(APP_DIR)
+
+build-server-exe: frontend
+	@mkdir -p $(BUILD_DIR)
+	GOOS=windows GOARCH=$(WIN_ARCH) CGO_ENABLED=0 $(GO) build -tags "production serveronly" -trimpath -ldflags "$(BASE_LDFLAGS)" -o $(BUILD_DIR)/validex-server.exe ./$(APP_DIR)
+	@echo "=> Windows ($(WIN_ARCH)) sunucu ciktisi hazir: $(BUILD_DIR)/validex-server.exe"
+
+build-cli-exe:
+	@mkdir -p $(BUILD_DIR)
+	GOOS=windows GOARCH=$(WIN_ARCH) CGO_ENABLED=0 $(GO) build -trimpath -ldflags "$(BASE_LDFLAGS)" -o $(BUILD_DIR)/validex-cli.exe ./$(CLI_DIR)
+	@echo "=> Windows ($(WIN_ARCH)) CLI ciktisi hazir: $(BUILD_DIR)/validex-cli.exe"
+
+portable-windows: build-exe build-cli-exe
+	$(GO) run $(BUILD_TOOL) portable -version $(VERSION) -os windows -arch $(WIN_ARCH)
+
+# Windows icin derlenebilecek tum ikili ve portable paketleri tek seferde uretir.
+# Varsayilan mimari amd64'tur; ARM64 icin "make build-windows ARCH=arm64" kullanilabilir.
+build-windows: frontend build-exe build-server-exe build-cli-exe
+	$(GO) run $(BUILD_TOOL) portable -version $(VERSION) -os windows -arch $(WIN_ARCH)
+	$(GO) run $(BUILD_TOOL) portable-server -binary $(BUILD_DIR)/validex-server.exe -version $(VERSION) -os windows -arch $(WIN_ARCH)
+	@echo ""
+	@echo "=> Windows ($(WIN_ARCH)) tum ciktilar hazir:"
+	@echo "   • Masaustu EXE:         $(BUILD_DIR)/validex.exe"
+	@echo "   • Sunucu EXE:           $(BUILD_DIR)/validex-server.exe"
+	@echo "   • CLI EXE:              $(BUILD_DIR)/validex-cli.exe"
+	@echo "   • Masaustu Portable:    $(BUILD_DIR)/Validex-portable-$(VERSION)-windows-$(WIN_ARCH).zip"
+	@echo "   • Sunucu Portable:      $(BUILD_DIR)/Validex-server-portable-$(VERSION)-windows-$(WIN_ARCH).zip"
+
+windows: build-windows
+
+check-macos:
+	@test "$(APP_HOST_GOOS)" = "darwin" || { echo "build-macos yalnizca macOS uzerinde calistirilabilir." >&2; exit 1; }
+
+# macOS icin derlenebilecek tum ikili, .app, .dmg ve portable paketleri tek seferde uretir.
+build-macos: check-macos build-desktop build-server build-cli
+	$(GO) run $(BUILD_TOOL) mac-dmg -app $(BUILD_DIR)/Validex.app -version $(VERSION) -arch $(HOST_GOARCH) -out $(DMG_FILE)
+	$(GO) run $(BUILD_TOOL) portable -version $(VERSION) -os darwin -arch $(HOST_GOARCH)
+	$(GO) run $(BUILD_TOOL) portable-server -binary $(SERVER_BINARY) -version $(VERSION) -os darwin -arch $(HOST_GOARCH)
+	@echo ""
+	@echo "=> macOS ($(HOST_GOARCH)) tum ciktilar hazir:"
+	@echo "   • Uygulama Paketi:      $(BUILD_DIR)/Validex.app"
+	@echo "   • DMG Kurulum Paketi:   $(DMG_FILE)"
+	@echo "   • Masaustu Ikilisi:     $(DESKTOP_BINARY)"
+	@echo "   • Sunucu Ikilisi:       $(SERVER_BINARY)"
+	@echo "   • CLI Ikilisi:          $(CLI_BINARY)"
+	@echo "   • Masaustu Portable:    $(BUILD_DIR)/Validex-portable-$(VERSION)-darwin-$(HOST_GOARCH).zip"
+	@echo "   • Sunucu Portable:      $(BUILD_DIR)/Validex-server-portable-$(VERSION)-darwin-$(HOST_GOARCH).zip"
+
+macos: build-macos
+
+server: build-server
+	$(GO) run $(BUILD_TOOL) server-start -binary $(SERVER_BINARY) -host $(HOST) -port $(PORT) -state $(SERVER_STATE_FILE) -log $(SERVER_LOG_FILE)
+
+server-status:
+	$(GO) run $(BUILD_TOOL) server-status -state $(SERVER_STATE_FILE)
+
+server-stop:
+	$(GO) run $(BUILD_TOOL) server-stop -state $(SERVER_STATE_FILE)
+
+macos_app: build-dmg
 
 linux_app:
-	@test "$(APP_HOST_GOOS)" = "linux" || { echo "linux_app must be run on Linux; cross-platform packaging is not supported." >&2; exit 1; }
-	@command -v dpkg-deb >/dev/null 2>&1 || { echo "dpkg-deb is required; install the Debian packaging tools with: sudo apt install dpkg-dev" >&2; exit 1; }
-	@command -v dpkg-shlibdeps >/dev/null 2>&1 || { echo "dpkg-shlibdeps is required; install it with: sudo apt install dpkg-dev" >&2; exit 1; }
-	$(MAKE) build
-	node $(APP_DIR)/scripts/package-deb.mjs
-
-windows_app:
-	@test "$(APP_HOST_GOOS)" = "windows" || { echo "windows_app must be run on Windows; cross-platform packaging is not supported." >&2; exit 1; }
+	@test "$(APP_HOST_GOOS)" = "linux" || { echo "linux_app yalnizca Linux uzerinde calistirilabilir." >&2; exit 1; }
 	$(MAKE) build
 
-macos_app:
-	@test "$(APP_HOST_GOOS)" = "darwin" || { echo "macos_app must be run on macOS; cross-platform packaging is not supported." >&2; exit 1; }
-	$(MAKE) build
+windows_app: build-exe
 
-cache_del:
-	node $(APP_DIR)/scripts/clean-cache.mjs
+portable: build-desktop
+	$(GO) run $(BUILD_TOOL) portable -version $(VERSION)
 
-install-linux: build
+# Tikla-calistir portable sunucu paketi:
+# Varsayilan olarak mevcut OS/mimariyi algilar; istege bagli OS=windows|linux|darwin ARCH=amd64|arm64 verilebilir.
+portable-server: frontend
+	@mkdir -p $(BUILD_DIR)
+	GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) CGO_ENABLED=0 $(GO) build -tags "production serveronly" -trimpath -ldflags "$(BASE_LDFLAGS)" -o $(TARGET_SERVER_BINARY) ./$(APP_DIR)
+	$(GO) run $(BUILD_TOOL) portable-server -binary $(TARGET_SERVER_BINARY) -version $(VERSION) -os $(TARGET_OS) -arch $(TARGET_ARCH)
+	@rm -f $(TARGET_SERVER_BINARY)
+
+install-linux: build-desktop
 ifeq ($(HOST_GOOS),linux)
 	@set -eu; \
 	install_prefix="$(abspath $(LINUX_INSTALL_PREFIX))"; \
@@ -116,7 +229,7 @@ ifeq ($(HOST_GOOS),linux)
 	desktop_file="$(BUILD_DIR)/$(APP_ID).desktop"; \
 	rm -rf "$$install_root"; \
 	mkdir -p "$$install_root" "$$install_prefix/bin"; \
-	cp -R "$(BUILD_DIR)/Validex/." "$$install_root/"; \
+	install -Dm755 "$(DESKTOP_BINARY)" "$$install_root/validex"; \
 	ln -sfn "$$install_root/validex" "$$executable"; \
 	install -Dm644 "$(THIRD_PARTY_NOTICES)" \
 		"$$install_prefix/share/doc/validex/THIRD_PARTY_NOTICES.md"; \
@@ -141,16 +254,56 @@ else
 	@exit 1
 endif
 
-test: deps
-	cd $(APP_DIR) && $(NPM) run electron:typecheck && $(NPM) run electron:test
-	cd $(APP_DIR) && $(NPM) run frontend:typecheck && $(NPM) run frontend:test
-	go test ./...
+test: frontend
+	$(GO) test ./...
 
-test-e2e: deps
-	cd $(FRONTEND_DIR) && node scripts/build.mjs
-	cd tests/e2e && go test -count=1 -timeout=15m -v ./...
+prepare-test-artifacts:
+	mkdir -p \
+		$(GO_TEST_ARTIFACT_DIR) \
+		$(E2E_TEST_ARTIFACT_DIR)
+
+test-go-report: frontend prepare-test-artifacts
+	$(GOTESTSUM) \
+		--format pkgname \
+		--junitfile $(GO_TEST_ARTIFACT_DIR)/junit.xml \
+		--jsonfile $(GO_TEST_ARTIFACT_DIR)/test.json \
+		-- \
+		-covermode=atomic \
+		-coverprofile=$(GO_TEST_ARTIFACT_DIR)/coverage.out \
+		./...
+	$(GO) tool cover \
+		-html=$(GO_TEST_ARTIFACT_DIR)/coverage.out \
+		-o $(GO_TEST_ARTIFACT_DIR)/coverage.html
+
+test-report: test-go-report
+
+test-e2e: frontend
+	cd tests/e2e && $(GO) test -count=1 -timeout=15m -v ./...
+
+test-e2e-report: frontend prepare-test-artifacts
+	cd tests/e2e && $(GOTESTSUM) \
+		--format standard-verbose \
+		--junitfile $(E2E_TEST_ARTIFACT_DIR)/junit.xml \
+		--jsonfile $(E2E_TEST_ARTIFACT_DIR)/test.json \
+		-- \
+		-count=1 \
+		-timeout=15m \
+		-covermode=atomic \
+		-coverprofile=$(E2E_TEST_ARTIFACT_DIR)/coverage.out \
+		./...
+	cd tests/e2e && $(GO) tool cover \
+		-html=$(E2E_TEST_ARTIFACT_DIR)/coverage.out \
+		-o $(E2E_TEST_ARTIFACT_DIR)/coverage.html
+
+test-race: frontend
+	$(GO) test -race ./...
+
+lint: frontend
+	$(GO) vet ./...
 
 test-production: test
 	$(MAKE) test-e2e
-	go test -race ./...
-	go vet ./...
+	$(MAKE) test-race
+	$(MAKE) lint
+
+ci: test-report test-race lint

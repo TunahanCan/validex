@@ -124,16 +124,17 @@ type Header struct {
 
 // Request is one collection entry.
 type Request struct {
-	ID            string                 `json:"id,omitempty"`
-	Name          string                 `json:"name,omitempty"`
-	Method        string                 `json:"method"`
-	URL           string                 `json:"url"`
-	Headers       []Header               `json:"headers,omitempty"`
-	Body          string                 `json:"body,omitempty"`
-	Variables     map[string]string      `json:"variables,omitempty"`
-	LiteralValues bool                   `json:"literalValues,omitempty"`
-	TimeoutMS     int                    `json:"timeoutMs,omitempty"`
-	Assertions    []assertions.Assertion `json:"assertions,omitempty"`
+	ID                 string                 `json:"id,omitempty"`
+	Name               string                 `json:"name,omitempty"`
+	Method             string                 `json:"method"`
+	URL                string                 `json:"url"`
+	Headers            []Header               `json:"headers,omitempty"`
+	Body               string                 `json:"body,omitempty"`
+	Variables          map[string]string      `json:"variables,omitempty"`
+	LiteralValues      bool                   `json:"literalValues,omitempty"`
+	InsecureSkipVerify bool                   `json:"insecureSkipVerify,omitempty"`
+	TimeoutMS          int                    `json:"timeoutMs,omitempty"`
+	Assertions         []assertions.Assertion `json:"assertions,omitempty"`
 
 	headerFormat collectionHeaderFormat
 }
@@ -150,6 +151,7 @@ type PreparedRequest struct {
 	RequestBodyLimit    int64
 	ResponseBodyLimit   int64
 	ResponseHeaderLimit int64
+	InsecureSkipVerify  bool
 }
 
 // Response is returned by a Sender. DurationMS is an integer specifically so

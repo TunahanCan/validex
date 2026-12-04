@@ -2,12 +2,11 @@
 
 Validex, API isteklerini çalıştırmak ve sonuçlarını incelemek için geliştirilen
 bir masaüstü uygulaması ve aynı Go paketlerini kullanan bir komut satırı aracıdır.
-Masaüstü çalışma zamanı Electron kabuğu, TypeScript arayüzü ve ayrı bir Go
-backend sürecinden oluşur. İşletim sistemi, dosya ve ağ işlemleri bu katmanların
-sorumluluklarına göre ayrılır.
+Masaüstü çalışma zamanı **Wails v3** (sistem WebView), gömülü **TypeScript**
+arayüzü ve aynı süreç içindeki Go `canbridge` motorundan oluşur. Ayrı bir
+sidecar süreci veya Node.js/Electron çalışma zamanı yoktur.
 
-Kurulum ve kullanım için [README](README.md), arayüz derleme ayrıntıları için
-[frontend araç zinciri](cmd/validex/frontend/TYPESCRIPT_ONLY_TOOLCHAIN.md) okunabilir.
+Kurulum ve kullanım için [README](README.md) okunabilir.
 Bu belge, bileşenlerin birbirine nasıl bağlandığını ve çalışma sınırlarını açıklar.
 
 ## Süreçler ve veri akışı
@@ -15,66 +14,56 @@ Bu belge, bileşenlerin birbirine nasıl bağlandığını ve çalışma sınır
 ```mermaid
 flowchart TD
     UI[TypeScript arayüzü ve store'lar]
-    PRE[Sandbox preload]
-    MAIN[Electron ana süreci]
-    GO[Go sidecar ve InvocationRuntime]
+    BRIDGE[assets/bridge.js -> window.canbridge.Bridge]
+    WAILS[Wails v3 AssetHandler & bellek içi HTTP]
+    RT[canbridge.InvocationRuntime]
     APP[canbridge uygulama sınırı]
     SERVICES[Go HTTP, Runner, OpenAPI ve tanılama paketleri]
     CLI[validex-cli]
     FILES[Koleksiyon JSON dosyası]
     NET[Hedef API ve yerel mock sunucu]
-    UI -->|window.canbridge.Bridge| PRE
-    PRE -->|İzin listeli IPC| MAIN
-    MAIN -->|Çerçeveli JSON / stdio| GO
-    GO --> APP
+    UI -->|window.canbridge.Bridge| BRIDGE
+    BRIDGE -->|POST /__validex__/invoke| WAILS
+    WAILS --> RT
+    RT --> APP
     APP --> SERVICES
     APP --> FILES
     CLI --> SERVICES
     SERVICES --> NET
 ```
 
-Electron ana süreci pencereyi, uygulama menüsünü, kaynak dosyalarının sunulmasını
-ve backend çocuğunun yaşam döngüsünü yönetir. Renderer kullanıcı etkileşimini
-ve ekran durumunu yönetir. Backend, arayüzden gelen doğrulanmış çağrıları Go
-paketlerine aktarır; CLI bu paketleri kendi komut sınırından çağırır.
+Wails v3 ana süreci pencereyi, sistem menüsünü, gömülü statik dosyaların
+sunulmasını (`//go:embed`), doğal dosya diyaloglarını, panoyu ve `canbridge`
+yaşam döngüsünü tek süreçte yönetir. WebView kullanıcı etkileşimini ve ekran
+durumunu taşır; doğrulanmış çağrılar bellek içi `AssetOptions.Handler` üzerinden
+`InvocationRuntime` kuyruklarına ve Go paketlerine aktarılır.
 
-Üretimde arayüz `app://validex/` adresinden paket içindeki statik dosyalarla açılır.
-Backend bağlantısı stdin/stdout üzerinden kurulur. Uygulamanın açılışı sırasında
-backend için bir HTTP dinleme portu oluşturulmaz. Mock sunucu kullanıcı tarafından
-başlatılır; geliştirme sunucusu ise yalnız geliştirme akışında çalışır.
+Üretimde arayüz Wails özel protokolü üzerinden bellekteki gömülü statik
+dosyalarla açılır. Uygulamanın açılışı sırasında hiçbir TCP/HTTP dinleme portu
+açılmaz. Mock sunucu yalnız kullanıcı tarafından başlatıldığında dinler.
 
 ## Masaüstü kabuğu ve çağrı sözleşmesi
 
-[Electron giriş noktası](cmd/validex/electron/src/main.ts), uygulama kimliğini ve
-grafik ayarlarını hazırlar; kimlik raporunu toplar, backend sürecini başlatır ve
-ardından pencereyi açar. Backend yolu üretimde paketin `resources` dizininden,
-geliştirmede kökteki `build/bin/` dizininden veya açık geliştirme ayarından bulunur.
+[Masaüstü giriş noktası](cmd/validex/main.go), uygulama kimliğini (`--identity`,
+`--version`) ve taşınabilir mod ayarlarını ([portable.go](cmd/validex/portable.go))
+çözer; `canbridge.NewBridge()` örneğini Wails doğal dosya diyaloglarına bağlar,
+pencere geometrisini ([window_state.go](cmd/validex/window_state.go)) yükler ve
+tekil örnek (single-instance) korumasıyla ana pencereyi açar.
 
-Pencerede `contextIsolation` ve sandbox açıktır; Node.js entegrasyonu kapalıdır.
-Navigasyon, yeni pencere, webview ve oturum izinleri sınırlandırılır. Üretim CSP'si
-renderer ağ bağlantılarını kapatır; API erişimi Go tarafında yürütülür.
-Geliştirme adresi yalnız HTTP(S) kullanan loopback adreslerinden kabul edilir.
+[Bellek içi istek işleyici](cmd/validex/handler.go):
+- `GET/HEAD /*` isteklerini `//go:embed` ile ikiliye gömülmüş `frontend/dist`
+  çıktısından sıkı CSP (`connect-src 'self'`, `object-src 'none'`,
+  `frame-ancestors 'none'`) başlıklarıyla sunar.
+- `POST /__validex__/invoke` çağrılarını `canbridge.InvocationRuntime.Dispatch`
+  üzerinden çalıştırır (seri koleksiyon kuyruğu, iptal şeridi ve bayt sınırları
+  korunur).
+- `POST /__validex__/clipboard` çağrılarını doğrudan Wails doğal panosuna
+  (`app.Clipboard.SetText`) yönlendirir.
 
-Preload, `window.canbridge.Bridge` altında belirli işlevleri açar. Renderer'ın
-çağrısı ana süreçte pencere, üst frame, belge kaynağı, metot adı ve argüman sayısı
-bakımından denetlenir. İzin verilen metotlar
-[bridge sözleşmesinde](cmd/validex/electron/src/bridge.ts) tanımlıdır.
-Pano yazma işlemi ayrı IPC kanalından Electron'a gider.
-
-[Sidecar istemcisi](cmd/validex/electron/src/sidecar.ts), backend'i kabuk komutu
-kullanmadan çocuk süreç olarak açar. Her çağrıya kimlik verir ve yanıtı bekleyen
-Promise ile eşleştirir. Backend çıkışı veya bozuk bir protokol yanıtı, bekleyen
-çağrıların hata ile tamamlanmasına yol açar.
-
-[Go protokolü](cmd/validex-backend/protocol.go) dört baytlık big-endian uzunluk
-başlığı ve JSON yükünden oluşur. İstek `id`, `method` ve JSON dizi metni olarak
-`args` taşır; yanıt aynı kimlikle `result` veya `error` döndürür. Stdout protokol
-için ayrılmıştır; backend günlükleri stderr üzerinden akar.
-
-Taşıma çerçevesi en fazla 64 MiB, tek çağrının argüman metni en fazla 32 MiB'dir.
-Go tarafı JSON alanlarını ve sözleşmeyi yeniden doğrular. TypeScript tipleri tek
-başına çalışma zamanı doğrulaması sayılmaz; frontend yanıt adaptörleri gerekli
-dizi ve nesneleri de normalleştirir.
+`assets/bridge.js`, `window.canbridge.Bridge` sözleşmesini bu bellek içi
+uç noktalara bağlar (E2E testlerinde önceden enjekte edilmiş bir köprü varsa
+dokunmaz). Go tarafı tüm JSON alanlarını ve sözleşmeyi yeniden doğrular;
+frontend yanıt adaptörleri gerekli dizi ve nesneleri normalleştirir.
 
 ## Arayüzün çalışma modeli
 
@@ -104,13 +93,14 @@ backend davranışı ayrı bir çalışma sınırıdır.
 
 ## İstek, koleksiyon ve Performance akışları
 
-Bu üç akışın girişleri ve raporları ayrıdır:
+Bu dört akışın girişleri ve raporları ayrıdır:
 
 | Akış | Çalıştıran bileşen | Sonuç |
 | --- | --- | --- |
 | Requests | `canbridge.SendRequest` → `httpexec` | HTTP yanıtı, zaman çizelgesi, içerik ve hata bilgisi |
 | Runner | `canbridge.RunCollection` veya CLI → `runner.Run` | Sıralı istek ve assertion raporu |
-| Performance | Frontend işçileri → `AnalyzeNetwork` → `netinspector` | URL inceleme örnekleri ve toplu istatistikler |
+| Performance / Load | Frontend → `canbridge` → `perftest` | Çok adımlı senaryo, yük aşamaları, threshold ve zaman serisi raporu |
+| Performance / Network | Frontend işçileri → `AnalyzeNetwork` → `netinspector` | URL inceleme örnekleri ve toplu istatistikler |
 
 Requests girişinde değişkenler çözümlenir; URL, başlıklar, gövde ve süre sınırı
 doğrulanır. `httpexec` HTTP yürütme, yanıt boyutu ve içerik kodlaması işlemlerini
@@ -128,18 +118,26 @@ her isteğin yanıtı üzerinde assertion'ları değerlendirir. Taşıma ve asse
 hataları raporda korunur. Üst context iptali çalışmayı durdurur ve o ana kadarki
 raporla birlikte hata döndürür. Rapor gövde ve başlıkları ayrıca bütçelenir.
 
-[Performance çalıştırıcısı](cmd/validex/frontend/src/features/performance/runner.ts)
-örnek sayısı, eşzamanlılık, ısınma, kademeli başlangıç ve bekleme aralığını arayüzde
-yönetir. Her örnek ayrı işlem kimliğiyle `AnalyzeNetwork` çağırır. Isınma örnekleri
-ölçüm özetine katılmaz; görünüm kapandığında ve durdurma sırasında gecikmiş
-sonuçların yeni oturuma karışması önlenir.
+[Native performans motoru](internal/perftest/manager.go), sürümlü bir planı
+doğrulayıp sabit/rampalı VU veya arrival-rate aşamalarını çalıştırır. Setup,
+senaryo ve teardown adımları; değişkenler, feeder satırları, assertion ve extractor
+zinciri aynı koşu bağlamındadır. Manager başlatma, snapshot, durdurma, bekleme ve
+kapanış yaşam döngüsünü taşır. Rapor; sunulan/tamamlanan/düşürülen iterasyonları,
+gecikme dağılımlarını, zaman kovalarını, sınırlı örnekleri ve threshold sonuçlarını
+içerir. CLI aynı motoru `perf validate` ve `perf run` altında kullanır.
+
+Eski URL inceleme modu da korunur. Frontend çalıştırıcısı örnek sayısı,
+eşzamanlılık, ısınma, kademeli başlangıç ve bekleme aralığını arayüzde yönetir.
+Her örnek ayrı işlem kimliğiyle `AnalyzeNetwork` çağırır. Isınma örnekleri ölçüm
+özetine katılmaz; görünüm kapandığında ve durdurma sırasında gecikmiş sonuçların
+yeni oturuma karışması önlenir.
 
 [Network inspector](internal/netinspector/inspector.go) DNS ve HTTP erişilebilirliğini
 inceler. HTTP akışı HEAD ile başlar; uygun durumlarda GET'e geçer ve yönlendirmeleri
 sınırlar. Performance bu incelemelerin toplam süresi ve sonucunu ölçer; Requests
 sekmesindeki özel HTTP gövdesini veya başlıklarını bu çağrıya taşımaz.
 
-Frontend Performance modeli yüzdelikleri, hata oranını, histogramı ve hedef
+Performance / Network frontend modeli yüzdelikleri, hata oranını, histogramı ve hedef
 karşılaştırmalarını üretir. Ayrıntılı örnek saklama sayısı ile yüzdelik hesapları
 için tutulan süreler ayrı sınırlara sahiptir. Bunlar
 `features/diagnostics/model.ts` ve `features/performance/analysis.ts` içindedir.
@@ -156,7 +154,9 @@ yapılır. Alan işlemleri aşağıdaki paketlerde yürütülür:
 | `runner`, `assertions` | Koleksiyon akışı, assertion değerlendirmesi ve raporlama |
 | `core`, `openapilint` | OpenAPI okuma, yanıt/şema karşılaştırması ve lint bulguları |
 | `mockserver`, `protocols` | Yerel mock rotaları ve SSE oturumu |
-| `diagnostics`, `netinspector` | Tanılama raporları, DNS ve HTTP incelemesi |
+| `protocoladapter` | Protokol yetenekleri, açık izin metadatası ve HTTP adaptörü sınırı |
+| `perftest` | Sürümlü performans planı, yük motoru, metrik ve threshold raporu |
+| `diagnostics`, `mcpclient`, `webhookcatcher`, `netinspector` | Çevrimdışı JWT/Crypto/Güvenli AI maskeleme, MCP istemcisi, Webhook yakalayıcı & Replay ve ağ incelemesi |
 | `cli`, `appidentity` | Komut sözleşmesi ve uygulama kimliği |
 
 `internal/core` adı OpenAPI işlevlerini kapsar. Diğer alan paketleri kendi
@@ -204,54 +204,51 @@ Go context iptali ağ ve araç işlemlerine aktarılır. Arayüz tarafındaki ç
 da kendi zamanlayıcılarını, görünüm yaşam döngüsünü ve geç gelen yanıtları yönetir.
 
 Uygulama kapanırken yeni işler durdurulur, etkin işlemler iptal edilir ve kabul
-edilmiş koleksiyon işleri için süreli boşaltma uygulanır. Electron önce sidecar
-stdin'ini kapatır; süreç zamanında çıkmazsa sonlandırma sinyallerine geçer.
-Mock sunucu ve sahip olunan boşta HTTP bağlantıları backend kapanışında temizlenir.
+edilmiş koleksiyon işleri için süreli boşaltma uygulanır. Wails `OnShutdown`
+kancası `InvocationRuntime.Close` çağrısını yürütür; mock sunucu ve sahip
+olunan boşta HTTP bağlantıları temizlenir.
 
 ## Derleme, paket ve uygulama kimliği
 
-[Makefile](Makefile) geliştirme ve dağıtım girişidir. `make dev` Go backend'i ve
-Electron kodunu derler; loopback frontend sunucusu ile masaüstünü birlikte açar.
-`make build` CLI, backend, statik frontend ve Electron dosyalarını hazırlar;
-paketleri proje kökündeki `build/bin/` altına yerleştirir.
+[Makefile](Makefile) saf Go geliştirme ve dağıtım girişidir.
+[validex-build](cmd/validex-build/main.go) ve
+[internal/uibuild](internal/uibuild/build.go), TypeScript/CSS arayüzünü gömülü
+Go `esbuild` ile `cmd/validex/frontend/dist/` altına derler; `cmd/validex` bu
+çıktıyı `//go:embed` ile tek ikiliye gömer.
 
-| Komut | Çalıştığı sistem | Dağıtım çıktısı |
-| --- | --- | --- |
-| `make linux_app` | Debian/Ubuntu tabanlı Linux | `build/bin/Validex/` ve `build/bin/validex_<sürüm>_<mimari>.deb` |
-| `make windows_app` | Windows | `build/bin/Validex/` uygulama dizini |
-| `make macos_app` | macOS | `build/bin/Validex.app` |
+`cmd/validex`, Go build tag'leriyle iki biçimde derlenir ve her ikisi de aynı
+[handler.go](cmd/validex/handler.go) köprüsünü paylaşır:
+- **Masaüstü (`!serveronly`, varsayılan):** [desktop_wails.go](cmd/validex/desktop_wails.go)
+  üzerinden Wails v3 pencere, yerel menü ve doğal dosya diyaloglarını açar.
+- **Yerel Sunucu (`-tags serveronly`, `CGO_ENABLED=0`):**
+  [desktop_headless.go](cmd/validex/desktop_headless.go) ve
+  [server.go](cmd/validex/server.go) üzerinden GUI bağımlılığı olmadan
+  `127.0.0.1:0` (loopback) portundan hizmet verir; Anti-DNS-Rebinding,
+  Anti-CSRF (`X-Validex-Request`, `Origin`, `Sec-Fetch-Site`) ve tek oturumluk
+  kontrol jetonlu `POST /__validex__/shutdown` kapanışını uygular.
 
-`build/` ayrıca ikon ve platform paketleme girdilerini içerir. Frontend'in
-ara derleme dosyaları kendi `.typescript-build/` ve `dist/` dizinlerinde,
-Electron'un derlenmiş kodu `electron/dist/` altında hazırlanır.
+| Komut | Açıklama / Çıktı |
+| --- | --- |
+| `make build` | İşletim sistemini otomatik algılar: macOS `Validex.app` + `.dmg`, Windows `validex.exe`, Linux `validex` |
+| `make portable-server` | Tıkla-çalıştır taşınabilir sunucu paketi (mevcut OS'u algılar; isteğe bağlı `OS=windows\|linux\|darwin` `ARCH=amd64\|arm64`) |
+| `make server` / `server-stop` | Arka planda boş porttan yerel HTTP sunucusunu başlatır / temizce kapatır |
+| `make portable` | Mevcut platform için masaüstü taşınabilir paketi üretir |
+| `make build-cli` | Bağımsız `validex-cli` komut satırı ikilisini derler |
+| `make clean` | Çalışan sunucuyu durdurur; tüm derleme, test, önbellek ve geçici dosyaları temizler |
 
-`make cache_del`, üretilen paketleri, frontend/Electron çıktılarını, derleme
-geçici dosyalarını ve E2E test çıktılarını temizler. Kaynak ikonlar, paketleme
-şablonları, bağımlılıklar ve kullanıcı verileri bu temizliğin dışında kalır.
-
-Kimlik manifesti `internal/appidentity/manifest.json` içindedir. Paketleme;
-masaüstü, backend ve CLI adlarını, sürüm/revizyon bilgisini ve dağıtım metadatasını
-üretir. Çalışma anında yürütülebilir yolları, hash'ler ve imza durumları raporlanır.
-İmzalama ve kurum içi kayıt akışı
+Kimlik manifesti `internal/appidentity/manifest.json` içindedir. Sürüm ve
+revizyon bilgisi derleme anında `-ldflags` ile masaüstü, sunucu ve CLI
+ikililerine işlenir (`--version`, `--identity`). İmzalama ve kayıt akışı
 [uygulama kimliği belgesinde](docs/security-registration.md) açıklanır.
-
-Linux grafik uyumluluğu pencere açılmadan yapılandırılır. Yerel Wayland
-seçildiğinde Vulkan özelliği kapatılır ve açık adaptör seçimi yoksa WebGPU için
-OpenGL ES adaptörü kullanılır; GPU hızlandırması çalışmaya devam eder.
-Uygulama davranışı
-[grafik ayarlarında](cmd/validex/electron/src/graphics.ts) tanımlıdır.
 
 ## Doğrulama sınırları
 
-`make test`, TypeScript kontrollerini, frontend/Electron birim testlerini ve
-Go testlerini çalıştırır. Paketleme, IPC, iptal ve dosya depolama davranışları
-ilgili modüllerin testleriyle doğrulanır.
+`make test`, Go `esbuild` frontend derlemesini ve tüm Go birim testlerini
+çalıştırır (`cmd/validex`, `cmd/validex-cli`, `internal/uibuild`,
+`internal/canbridge` ve alan paketleri).
 
 `make test-e2e`, üretim frontend çıktısını Chrome/Chromium içinde çalıştırır.
 Cucumber senaryolarının ana düzeni deterministik native bridge fixture'ı kullanır.
-Aynı modüldeki canlı API denetimi, `VALIDEX_LIVE_E2E=1` ve uzaktan hata ayıklama
-ile açılmış Electron gerektirir; varsayılan çalışmada atlanır. Paketlenmiş pencere
-ve işletim sistemi kurulumu ayrıca gerçek ortamda doğrulanır.
 
 `make test-production`, temel ve E2E testlerine Go yarış denetimi ile `go vet`
 ekler. Test kapsamının ayrıntıları ve çalıştırma komutları

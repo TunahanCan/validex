@@ -24,6 +24,7 @@ export interface ImportedHeader {
 
 export interface ImportedRequest {
   name: string;
+  folderPath?: string[];
   method: string;
   url: string;
   headers: ImportedHeader[];
@@ -109,17 +110,55 @@ function safeExportHeader(requestHeader: SavedRequest["headers"][number]) {
   };
 }
 
+interface ExportedPostmanFolder {
+  name: string;
+  item: Array<ExportedPostmanFolder | ExportedPostmanRequestItem>;
+}
+
+interface ExportedPostmanRequestItem {
+  name: string;
+  request: {
+    method: string;
+    header: ReturnType<typeof safeExportHeader>[];
+    body?: {
+      mode: "raw";
+      raw: string;
+      options?: { raw: { language: "json" } };
+    };
+    url: string;
+  };
+}
+
 export function serializePostmanCollection(
   collection: RequestCollection,
   requests: readonly SavedRequest[],
 ): string {
-  const document = {
-    info: {
-      _postman_id: collection.id,
-      name: collection.name,
-      schema: POSTMAN_COLLECTION_V21_SCHEMA,
-    },
-    item: [...requests].sort(bySortOrder).map((request) => ({
+  const rootItems: Array<ExportedPostmanFolder | ExportedPostmanRequestItem> = [];
+  const folderMap = new Map<string, ExportedPostmanFolder>();
+
+  const ensureFolder = (segments: readonly string[]): ExportedPostmanFolder => {
+    let parentList = rootItems;
+    let currentKey = "";
+    let folder!: ExportedPostmanFolder;
+    for (const seg of segments) {
+      currentKey = currentKey ? `${currentKey}\0${seg}` : seg;
+      let existing = folderMap.get(currentKey);
+      if (!existing) {
+        existing = { name: seg, item: [] };
+        folderMap.set(currentKey, existing);
+        parentList.push(existing);
+      }
+      folder = existing;
+      parentList = existing.item;
+    }
+    return folder;
+  };
+
+  for (const request of [...requests].sort(bySortOrder)) {
+    const looksJson = request.headers.some(
+      (h) => h.enabled && h.key.toLowerCase() === "content-type" && h.value.toLowerCase().includes("json"),
+    );
+    const exportedItem: ExportedPostmanRequestItem = {
       name: request.name,
       request: {
         method: request.method,
@@ -129,20 +168,35 @@ export function serializePostmanCollection(
               body: {
                 mode: "raw",
                 raw: request.body,
+                ...(looksJson ? { options: { raw: { language: "json" } } } : {}),
               },
             }
           : {}),
         url: request.url,
       },
-    })),
+    };
+    if (request.folderPath && request.folderPath.length > 0) {
+      ensureFolder(request.folderPath).item.push(exportedItem);
+    } else {
+      rootItems.push(exportedItem);
+    }
+  }
+
+  const document = {
+    info: {
+      _postman_id: collection.id,
+      name: collection.name,
+      schema: POSTMAN_COLLECTION_V21_SCHEMA,
+    },
+    item: rootItems,
   };
   return `${JSON.stringify(document, null, 2)}\n`;
 }
 
-function postmanV21Schema(value: unknown): boolean {
+function postmanV2Schema(value: unknown): boolean {
   return (
     typeof value === "string" &&
-    /(?:json\/collection|collection\/json)\/v2\.1\.0\//i.test(value)
+    /(?:json\/collection|collection\/json)\/v2\.[01]\.0\//i.test(value)
   );
 }
 
@@ -172,8 +226,9 @@ function postmanURL(value: unknown): string | undefined {
         ? value.host
         : "";
     const port =
-      typeof value.port === "string" && value.port.trim()
-        ? `:${value.port.trim()}`
+      (typeof value.port === "string" && value.port.trim()) ||
+      (typeof value.port === "number" && Number.isFinite(value.port))
+        ? `:${String(value.port).trim()}`
         : "";
     const path = Array.isArray(value.path)
       ? value.path
@@ -189,12 +244,13 @@ function postmanURL(value: unknown): string | undefined {
       : typeof value.path === "string"
         ? value.path.replace(/^\/+/, "")
         : "";
-    if (protocol && host) {
+    if (host) {
+      const scheme = protocol || "http";
       const hash =
         typeof value.hash === "string" && value.hash
           ? `#${value.hash}`
           : "";
-      raw = `${protocol}://${host}${port}${path ? `/${path}` : ""}${hash}`;
+      raw = `${scheme}://${host}${port}${path ? `/${path}` : ""}${hash}`;
     }
   }
   if (!raw) return undefined;
@@ -217,7 +273,7 @@ function postmanURL(value: unknown): string | undefined {
     }
   }
 
-  if (Array.isArray(value.query)) {
+  if (Array.isArray(value.query) && value.query.length > 0) {
     const query = value.query
       .filter(
         (candidate) =>
@@ -380,13 +436,32 @@ function importedBody(
     case undefined:
     case "none":
       return "";
-    case "raw":
-      if (typeof body.raw === "string") return body.raw;
+    case "raw": {
+      if (typeof body.raw === "string") {
+        const rawLang =
+          isRecord(body.options) &&
+          isRecord(body.options.raw) &&
+          typeof body.options.raw.language === "string"
+            ? body.options.raw.language.trim().toLowerCase()
+            : "";
+        const languageContentType: Record<string, string> = {
+          json: "application/json",
+          xml: "application/xml",
+          html: "text/html",
+          javascript: "application/javascript",
+          text: "text/plain",
+        };
+        if (rawLang && languageContentType[rawLang] && body.raw.trim().length > 0) {
+          addHeader(headers, "Content-Type", languageContentType[rawLang]);
+        }
+        return body.raw;
+      }
       warn({
         code: "body_ignored",
         message: "A raw request body without text content was skipped.",
       });
       return "";
+    }
     case "urlencoded": {
       const encoded = formURLEncodedBody(body.urlencoded);
       if (encoded) {
@@ -429,6 +504,21 @@ function importedAuth(
         `Bearer ${token}`,
       );
       return;
+    }
+  }
+  if (type === "basic") {
+    const username = postmanValue(auth.basic, "username");
+    const password = postmanValue(auth.basic, "password");
+    if (typeof username === "string" || typeof password === "string") {
+      const user = typeof username === "string" ? username : "";
+      const pass = typeof password === "string" ? password : "";
+      try {
+        const encoded = btoa(unescape(encodeURIComponent(`${user}:${pass}`)));
+        addSensitiveHeader(headers, "Authorization", `Basic ${encoded}`);
+        return;
+      } catch {
+        // Fall through to auth_ignored warning.
+      }
     }
   }
   if (type === "apikey") {
@@ -477,7 +567,7 @@ export function parsePostmanCollection(
     !isRecord(document) ||
     !isRecord(document.info) ||
     typeof document.info.name !== "string" ||
-    !postmanV21Schema(document.info.schema) ||
+    !postmanV2Schema(document.info.schema) ||
     !Array.isArray(document.item)
   ) {
     throw new Error(
@@ -542,10 +632,6 @@ export function parsePostmanCollection(
         });
       }
       if (Array.isArray(item.item)) {
-        warn({
-          code: "folder_hierarchy_flattened",
-          message: "Folder hierarchy was preserved in request names.",
-        });
         if (scriptEvents(item.event)) {
           warn({
             code: "scripts_ignored",
@@ -574,14 +660,14 @@ export function parsePostmanCollection(
         continue;
       }
       const method =
-        typeof request.method === "string"
+        typeof request.method === "string" && request.method.trim()
           ? request.method.trim().toUpperCase()
-          : "";
-      const url = postmanURL(request.url);
-      if (!isValidHTTPMethod(method) || !url) {
+          : "GET";
+      const url = postmanURL(request.url) ?? "";
+      if (!isValidHTTPMethod(method)) {
         warn({
           code: "request_ignored",
-          message: "A request without a valid HTTP method or URL was skipped.",
+          message: "A request without a valid HTTP method was skipped.",
         });
         continue;
       }
@@ -623,11 +709,8 @@ export function parsePostmanCollection(
         });
       }
       requests.push({
-        name: transferableName(
-          [...folders, itemName].join(" / "),
-          SAVED_REQUEST_NAME_LENGTH_LIMITS[1],
-          itemName,
-        ),
+        name: itemName,
+        ...(folders.length > 0 ? { folderPath: [...folders] } : {}),
         method,
         url,
         headers,

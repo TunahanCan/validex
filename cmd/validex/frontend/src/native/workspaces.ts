@@ -1,11 +1,18 @@
 import type { Disposable } from "../core/dom.js";
 import type { IconName } from "../core/icons.js";
 import type { TranslationKey } from "../i18n/messages.js";
-import { isWorkspaceView, type WorkspaceView } from "../lib/types.js";
+import {
+  isWorkspaceView,
+  type BootstrapData,
+  type WorkspaceView,
+} from "../lib/types.js";
 
 export type WorkspaceGroup = "primary" | "tools";
 export type ToolWorkspaceView = Exclude<WorkspaceView, "requests">;
-export type WorkspaceMount = (root: HTMLElement) => Disposable;
+export type WorkspaceMount = (
+  root: HTMLElement,
+  bootstrap: BootstrapData,
+) => Disposable;
 
 interface WorkspaceDefinitionBase {
   id: WorkspaceView;
@@ -68,7 +75,7 @@ export const workspaceDefinitions = [
     labelKey: "workspace.diagnostics.label",
     compactLabelKey: "workspace.diagnostics.compactLabel",
     descriptionKey: "workspace.diagnostics.description",
-    keywords: "spring actuator jwt trace thread coverage environment",
+    keywords: "mcp inspector webhook catcher hmac replay safe ai redact jwt crypto hash uuid ulid cron",
     icon: "activity",
     group: "tools",
     load: async () =>

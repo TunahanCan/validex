@@ -3,6 +3,7 @@ import type { HTTPMethod } from "./http.js";
 export type { HTTPMethod } from "./http.js";
 
 export type ThemePreference = "system" | "light" | "dark";
+export type DensityPreference = "compact" | "comfortable";
 export type ResponsePlacement = "vertical" | "horizontal";
 export const workspaceViews = [
   "requests",
@@ -40,6 +41,7 @@ export interface RequestInput {
   literalValues: boolean;
   timeoutMs: number;
   saveHistory: boolean;
+  insecureSkipVerify: boolean;
 }
 
 export interface TimelinePhase {
@@ -169,6 +171,7 @@ export interface BootstrapData {
   appVersion: string;
   workspaceId: string;
   workspaceName: string;
+  portable?: boolean;
   environments: EnvironmentSummary[];
   collections: CollectionNode[];
   history: HistoryEntry[];
@@ -307,10 +310,14 @@ export interface ActuatorMetricSnapshot {
 }
 
 export interface ActuatorInspectInput {
+  operationId: string;
   baseUrl: string;
   headers: Record<string, string>;
   timeoutMs: number;
   metricNames: string[];
+  metricQueries?: Array<{ name: string; tags?: Record<string, string> }>;
+  discoverMetrics?: boolean;
+  metricConcurrency?: number;
   includeMappings: boolean;
   before?: ActuatorMetricSnapshot;
 }
@@ -320,13 +327,31 @@ export interface ActuatorInspectResult {
     status: string;
     components?: Record<string, unknown>;
     groups?: string[];
+    groupDetails?: Record<
+      string,
+      {
+        status: string;
+        components?: Record<string, unknown>;
+        data: Record<string, unknown>;
+      }
+    >;
+	groupFailures?: Record<string, string>;
     data: Record<string, unknown>;
   };
   mappings?: {
     contexts?: Record<string, unknown>;
     data: Record<string, unknown>;
+    routes?: Array<{
+      method: string;
+      path: string;
+      handler?: string;
+      context?: string;
+      produces?: string[];
+    }>;
+    routesTruncated?: boolean;
   };
   metrics: ActuatorMetricSnapshot;
+  availableMetricNames?: string[];
   deltas: Array<{
     metric: string;
     statistic: string;
@@ -335,10 +360,13 @@ export interface ActuatorInspectResult {
     delta?: number;
     percentChange?: number;
   }>;
+  truncated?: boolean;
+  truncationReasons?: string[];
   error?: UserError;
 }
 
 export interface EnvironmentCompareInput {
+  operationId: string;
   method: string;
   path: string;
   headers: Record<string, string[]>;
@@ -346,13 +374,27 @@ export interface EnvironmentCompareInput {
   targets: Array<{ name: string; baseUrl: string }>;
   ignoreJsonPaths: string[];
   ignoreHeaders: string[];
+  unorderedArrays?: boolean;
+  numericTolerance?: number;
+  dateToleranceMs?: number;
+  headerMode?: "values" | "names" | "ignore";
+  textMode?: "exact" | "trim_whitespace" | "unordered_lines";
   allowUnsafe: boolean;
   timeoutMs: number;
 }
 
+export type EnvironmentComparisonOutcome = "success" | "partial" | "failed";
+
+export type EnvironmentJSONDifferenceKind =
+  | "value_mismatch"
+  | "type_mismatch"
+  | "extra_in_candidate"
+  | "missing_in_candidate";
+
 export interface EnvironmentCompareResult {
   method: string;
   path: string;
+  outcome: EnvironmentComparisonOutcome;
   responses: Array<{
     name: string;
     url: string;
@@ -371,27 +413,55 @@ export interface EnvironmentCompareResult {
     baselineStatus: number;
     candidateStatus: number;
     headerDifferences?: string[];
+    headerValueDifferences?: Array<{
+      name: string;
+      baseline?: string[];
+      candidate?: string[];
+    }>;
     headerDifferencesTruncated: boolean;
     bodyEqual: boolean;
     bodyMode: string;
     jsonDifferences?: Array<{
       path: string;
-      kind: string;
+      kind: EnvironmentJSONDifferenceKind;
       baseline?: unknown;
       candidate?: unknown;
     }>;
     jsonDifferencesTruncated: boolean;
+    textDifferences?: Array<{
+      line: number;
+      baseline?: string;
+      candidate?: string;
+    }>;
+    textDifferencesTruncated?: boolean;
     error?: string;
   }>;
+  truncated?: boolean;
+  truncationReasons?: string[];
   error?: UserError;
 }
 
 export interface ThreadDumpResult {
   threadCount: number;
+  virtualThreads?: number;
+  format?: string;
   stateCounts: Record<string, number>;
-  blockedThreads?: Array<{ name: string; state: string; clues?: string[] }>;
+  blockedThreads?: Array<{
+    name: string;
+    state: string;
+    clues?: string[];
+    waitsForLocks?: string[];
+    lockOwners?: string[];
+    virtual?: boolean;
+  }>;
   deadlockDetected: boolean;
   deadlockClues?: string[];
+  lockRelations?: Array<{
+    waitingThread: string;
+    ownerThread: string;
+    lockId?: string;
+  }>;
+  deadlockCycles?: Array<{ threads: string[]; locks?: string[] }>;
   repeatedStacks?: Array<{
     count: number;
     frames: string[];
@@ -403,15 +473,36 @@ export interface ThreadDumpResult {
 
 export interface LogSearchResult {
   query: string;
-  matches: Array<{ lineNumber: number; line: string }>;
+  matches: Array<{
+    lineNumber: number;
+    line: string;
+    beforeContext?: Array<{ lineNumber: number; line: string }>;
+    afterContext?: Array<{ lineNumber: number; line: string }>;
+    severity?: string;
+    timestamp?: string;
+  }>;
   scannedLines: number;
   truncated: boolean;
   error?: UserError;
 }
 
 export interface CoverageInput {
-  known: Array<{ method: string; path: string }>;
-  observed: Array<{ method: string; path: string; count: number }>;
+  known: Array<{
+    method: string;
+    path: string;
+    expectedStatuses?: number[];
+    expectedContentTypes?: string[];
+  }>;
+  observed: Array<{
+    method: string;
+    path: string;
+    count: number;
+    statusCode?: number;
+    contentType?: string;
+    error?: string;
+    assertionsPassed?: number;
+    assertionsFailed?: number;
+  }>;
 }
 
 export interface CoverageResult {
@@ -424,8 +515,39 @@ export interface CoverageResult {
     hitCount: number;
     observedPaths?: string[];
     observedPathsTruncated: boolean;
+    expectedStatuses?: number[];
+    expectedContentTypes?: string[];
+    missingStatuses?: number[];
+    missingContentTypes?: string[];
+    statusCounts?: Record<string, number>;
+    contentTypeCounts?: Record<string, number>;
+    errorCount?: number;
+    assertionsPassed?: number;
+    assertionsFailed?: number;
   }>;
   unknownObserved?: Array<{ method: string; path: string; count: number }>;
+  error?: UserError;
+}
+
+export interface JWTVerificationInput {
+  operationId: string;
+  token: string;
+  pem?: string;
+  jwksUrl?: string;
+  expectedIssuer?: string;
+  expectedAudience?: string;
+  allowRemoteJwks: boolean;
+  timeoutMs: number;
+}
+
+export interface JWTVerificationResult {
+  status: "verified" | "failed" | "unsupported" | "not_configured";
+  signatureVerified: boolean;
+  claimsMatched: boolean;
+  algorithm?: string;
+  keyId?: string;
+  keySource?: string;
+  findings: string[];
   error?: UserError;
 }
 
@@ -565,6 +687,7 @@ export interface RequestTab {
   savedRequestId?: string;
   collectionId?: string;
   literalValues?: boolean;
+  insecureSkipVerify?: boolean;
   sessionOnly?: boolean;
   name: string;
   method: HTTPMethod;
@@ -589,4 +712,200 @@ export interface RequestTab {
     specId: string;
     path: string;
   };
+}
+
+export type MCPTransport = "http" | "stdio";
+
+export interface MCPServerTarget {
+  transport: MCPTransport;
+  url?: string;
+  headers?: Record<string, string>;
+  command?: string;
+  args?: string[];
+  env?: Record<string, string>;
+  timeoutMs?: number;
+}
+
+export interface MCPToolInfo {
+  name: string;
+  description?: string;
+  inputSchema?: Record<string, unknown>;
+}
+
+export interface MCPResourceInfo {
+  uri: string;
+  name: string;
+  description?: string;
+  mimeType?: string;
+}
+
+export interface MCPPromptArgument {
+  name: string;
+  description?: string;
+  required?: boolean;
+}
+
+export interface MCPPromptInfo {
+  name: string;
+  description?: string;
+  arguments?: MCPPromptArgument[];
+}
+
+export interface MCPWireEntry {
+  method: string;
+  durationMs: number;
+  request: string;
+  response: string;
+  error?: string;
+}
+
+export interface MCPInspectResult {
+  ok: boolean;
+  transport: MCPTransport;
+  serverName?: string;
+  serverVersion?: string;
+  protocolVersion?: string;
+  sessionId?: string;
+  durationMs: number;
+  tools: MCPToolInfo[];
+  resources: MCPResourceInfo[];
+  prompts: MCPPromptInfo[];
+  transcript: MCPWireEntry[];
+  stderr?: string;
+  error?: string;
+}
+
+export interface MCPCallInput extends MCPServerTarget {
+  kind: "tool" | "resource" | "prompt";
+  name?: string;
+  uri?: string;
+  arguments?: Record<string, unknown>;
+}
+
+export interface MCPCallResult {
+  ok: boolean;
+  kind: string;
+  target: string;
+  isError?: boolean;
+  durationMs: number;
+  result?: unknown;
+  transcript: MCPWireEntry[];
+  stderr?: string;
+  error?: string;
+}
+
+export interface WebhookEvent {
+  id: string;
+  receivedAt: string;
+  method: string;
+  path: string;
+  query?: string;
+  headers: Record<string, string[]>;
+  body: string;
+  contentType?: string;
+  sizeBytes: number;
+  remoteAddr?: string;
+}
+
+export interface WebhookCatcherStatus {
+  running: boolean;
+  url?: string;
+  port: number;
+  totalCount: number;
+  events: WebhookEvent[];
+  error?: string;
+}
+
+export interface WebhookSampleResult {
+  ok: boolean;
+  event?: WebhookEvent;
+  error?: string;
+}
+
+export interface WebhookVerifyHMACInput {
+  payload: string;
+  secret: string;
+  signature: string;
+  algorithm?: "sha256" | "sha512" | "sha1";
+  encoding?: "hex" | "base64";
+}
+
+export interface WebhookVerifyHMACResult {
+  valid: boolean;
+  algorithm: string;
+  encoding: string;
+  expected: string;
+  provided: string;
+  matchedFormat?: string;
+  error?: string;
+}
+
+export interface WebhookReplayInput {
+  targetUrl: string;
+  method?: string;
+  headers?: Record<string, string>;
+  body: string;
+  count?: number;
+  timeoutMs?: number;
+}
+
+export interface WebhookReplayAttempt {
+  attempt: number;
+  statusCode: number;
+  status: string;
+  durationMs: number;
+  bodyPreview?: string;
+  error?: string;
+}
+
+export interface WebhookReplayResult {
+  ok: boolean;
+  targetUrl: string;
+  count: number;
+  idempotentConsistent: boolean;
+  attempts: WebhookReplayAttempt[];
+  error?: string;
+}
+
+export interface CryptoInput {
+  operation:
+    | "sha256"
+    | "sha512"
+    | "hmac-sha256"
+    | "hmac-sha512"
+    | "base64-encode"
+    | "base64-decode"
+    | "base64url-encode"
+    | "base64url-decode";
+  input: string;
+  secret?: string;
+  encoding?: "hex" | "base64";
+}
+
+export interface CryptoResult {
+  ok: boolean;
+  operation: string;
+  output: string;
+  hex?: string;
+  base64?: string;
+  error?: string;
+}
+
+export interface SafeAIBundleInput {
+  title?: string;
+  rawText: string;
+  maskTokens: boolean;
+  maskSecrets: boolean;
+  maskPII: boolean;
+  maskIPs: boolean;
+  locale?: string;
+  includePrompt: boolean;
+}
+
+export interface SafeAIBundleResult {
+  ok: boolean;
+  redactedText: string;
+  markdown: string;
+  totalMasked: number;
+  hits: { category: string; count: number }[];
 }

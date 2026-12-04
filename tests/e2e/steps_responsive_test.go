@@ -95,7 +95,7 @@ func registerResponsiveSteps(
 		world.responsiveFocusAndSelectionMoveTogether,
 	)
 	context.Step(
-		`^I use the new request, send, save, and reopen closed tab shortcuts$`,
+		`^I use the new request, duplicate, send, save, and reopen closed tab shortcuts$`,
 		world.responsiveUseRequestShortcuts,
 	)
 	context.Step(
@@ -1260,7 +1260,7 @@ func (w *browserWorld) responsiveUseRequestShortcuts() error {
 		return err
 	}
 	if err := w.run(chromedp.KeyEvent(
-		"n",
+		"t",
 		chromedp.KeyModifiers(shellPlatformCommandModifier()),
 	)); err != nil {
 		return err
@@ -1294,15 +1294,27 @@ func (w *browserWorld) responsiveUseRequestShortcuts() error {
 	); err != nil {
 		return err
 	}
+	if err := w.run(chromedp.WaitVisible(
+		`dialog[open] [data-confirm]`,
+		chromedp.ByQuery,
+	)); err != nil {
+		return fmt.Errorf(
+			"wait for the new local draft close confirmation: %w",
+			err,
+		)
+	}
+	// Danger dialogs intentionally focus Cancel on the next animation frame.
+	// Wait until explicitly moving focus to Confirm survives that scheduled
+	// render focus before pressing Enter, otherwise the shortcut check can
+	// nondeterministically cancel the close instead.
+	if err := responsiveFocusAfterRenderSettles(
+		w,
+		`dialog[open] [data-confirm]`,
+		"close confirmation did not retain keyboard focus",
+	); err != nil {
+		return err
+	}
 	if err := w.run(
-		chromedp.WaitVisible(
-			`dialog[open] [data-confirm]`,
-			chromedp.ByQuery,
-		),
-		chromedp.Focus(
-			`dialog[open] [data-confirm]`,
-			chromedp.ByQuery,
-		),
 		chromedp.KeyEvent(kb.Enter),
 		chromedp.WaitNotPresent("dialog[open]", chromedp.ByQuery),
 	); err != nil {
@@ -1346,12 +1358,48 @@ func (w *browserWorld) responsiveUseRequestShortcuts() error {
 	); err != nil {
 		return err
 	}
-	if err := w.run(chromedp.SetValue(
-		`[data-request-form] [name="url"]`,
-		"https://api.example.test/shortcut",
-		chromedp.ByQuery,
+	if err := w.run(
+		chromedp.Focus(
+			`[data-request-form] [name="url"]`,
+			chromedp.ByQuery,
+		),
+		chromedp.SetValue(
+			`[data-request-form] [name="url"]`,
+			"https://api.example.test/shortcut",
+			chromedp.ByQuery,
+		),
+		chromedp.KeyEvent(
+			"d",
+			chromedp.KeyModifiers(shellPlatformCommandModifier()),
+		),
+	); err != nil {
+		return fmt.Errorf("duplicate the buffered request with the platform shortcut: %w", err)
+	}
+	if err := shellPoll(
+		w,
+		fmt.Sprintf(
+			`document.querySelectorAll("[data-request-tab-button]").length === %d`,
+			baseline.TabCount+2,
+		),
+		"duplicate shortcut did not create exactly one tab",
+	); err != nil {
+		return err
+	}
+	var duplicateID string
+	if err := w.run(chromedp.Evaluate(
+		`document.querySelector(
+			'[data-request-tab-button][aria-selected="true"]'
+		)?.dataset.tabId ?? ""`,
+		&duplicateID,
 	)); err != nil {
 		return err
+	}
+	if duplicateID == "" || duplicateID == reopenedID {
+		return fmt.Errorf(
+			"duplicate shortcut kept source tab active: source %q, duplicate %q",
+			reopenedID,
+			duplicateID,
+		)
 	}
 	if err := shellPoll(
 		w,
@@ -1360,11 +1408,12 @@ func (w *browserWorld) responsiveUseRequestShortcuts() error {
 				'[data-request-tab-button][aria-selected="true"]',
 			);
 			return tab?.dataset.tabId === %q &&
+				Boolean(tab.querySelector(".dirty-dot")) &&
 				document.querySelector(
 					'[data-request-form] [name="url"]',
 				)?.value === "https://api.example.test/shortcut";
-		})()`, reopenedID),
-		"reopened request was not ready for the send shortcut",
+		})()`, duplicateID),
+		"duplicate shortcut did not preserve the current buffered request",
 	); err != nil {
 		return err
 	}
@@ -1416,12 +1465,12 @@ func (w *browserWorld) responsiveUseRequestShortcuts() error {
 			return fmt.Errorf("%w; inspect failed: %v", err, inspectErr)
 		}
 		return fmt.Errorf(
-			"%w; calls %d→%d, active tab %q (reopened %q), URL %q, running %t, focus %q",
+			"%w; calls %d→%d, active tab %q (duplicate %q), URL %q, running %t, focus %q",
 			err,
 			baseline.SendCalls,
 			state.SendCalls,
 			state.ActiveTabID,
-			reopenedID,
+			duplicateID,
 			state.URL,
 			state.Running,
 			state.Focused,
@@ -1456,10 +1505,10 @@ func (w *browserWorld) responsiveUseRequestShortcuts() error {
 			return fmt.Errorf("%w; inspect failed: %v", err, inspectErr)
 		}
 		return fmt.Errorf(
-			"%w; active tab %q (reopened %q), URL %q, last bridge call %#v",
+			"%w; active tab %q (duplicate %q), URL %q, last bridge call %#v",
 			err,
 			state.ActiveTabID,
-			reopenedID,
+			duplicateID,
 			state.URL,
 			state.LastCall,
 		)
@@ -1506,8 +1555,8 @@ func (w *browserWorld) responsiveUseRequestShortcuts() error {
 			finalSendCalls: globalThis.__VALIDEX_E2E__.calls.filter(
 				(call) => call.method === "SendRequest",
 			).length,
-			reopenedID: %q,
-			reopenedActive:
+				duplicateID: %q,
+				duplicateActive:
 				document.querySelector(%q)?.getAttribute(
 					"aria-selected",
 				) === "true",
@@ -1516,12 +1565,12 @@ func (w *browserWorld) responsiveUseRequestShortcuts() error {
 		return true;
 	})()`,
 		baseline.TabCount,
-		baseline.TabCount+1,
+		baseline.TabCount+2,
 		baseline.SendCalls,
-		reopenedID,
+		duplicateID,
 		fmt.Sprintf(
 			`[data-request-tab-button][data-tab-id="%s"]`,
-			reopenedID,
+			duplicateID,
 		),
 		openDialogs,
 	), nil))
@@ -1534,8 +1583,8 @@ func (w *browserWorld) responsiveShortcutsRunOnce() error {
 		FinalTabs         int    `json:"finalTabs"`
 		BaselineSendCalls int    `json:"baselineSendCalls"`
 		FinalSendCalls    int    `json:"finalSendCalls"`
-		ReopenedID        string `json:"reopenedID"`
-		ReopenedActive    bool   `json:"reopenedActive"`
+		DuplicateID       string `json:"duplicateID"`
+		DuplicateActive   bool   `json:"duplicateActive"`
 		OpenSaveDialogs   int    `json:"openSaveDialogs"`
 	}
 	if err := w.run(chromedp.Evaluate(
@@ -1546,18 +1595,18 @@ func (w *browserWorld) responsiveShortcutsRunOnce() error {
 	}
 	if result.FinalTabs != result.ExpectedTabs ||
 		result.FinalSendCalls != result.BaselineSendCalls+1 ||
-		result.ReopenedID == "" ||
-		!result.ReopenedActive ||
+		result.DuplicateID == "" ||
+		!result.DuplicateActive ||
 		result.OpenSaveDialogs != 1 {
 		return fmt.Errorf(
-			"shortcut effects = tabs %d→%d (want %d), send calls %d→%d, reopened %q active %t, save dialogs %d",
+			"shortcut effects = tabs %d→%d (want %d), send calls %d→%d, duplicate %q active %t, save dialogs %d",
 			result.BaselineTabs,
 			result.FinalTabs,
 			result.ExpectedTabs,
 			result.BaselineSendCalls,
 			result.FinalSendCalls,
-			result.ReopenedID,
-			result.ReopenedActive,
+			result.DuplicateID,
+			result.DuplicateActive,
 			result.OpenSaveDialogs,
 		)
 	}

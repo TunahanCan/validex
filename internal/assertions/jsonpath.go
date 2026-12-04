@@ -18,6 +18,24 @@ type jsonPathToken struct {
 	isIndex bool
 }
 
+// JSONPath is a validated, bounded path that can be compiled once and reused
+// by assertions, extractors, and other response evaluators.
+type JSONPath struct {
+	tokens []jsonPathToken
+}
+
+func CompileJSONPath(raw string) (JSONPath, error) {
+	tokens, err := parseJSONPath(raw)
+	if err != nil {
+		return JSONPath{}, err
+	}
+	return JSONPath{tokens: tokens}, nil
+}
+
+func (path JSONPath) Lookup(root any) (any, bool) {
+	return lookupJSONPath(root, path.tokens)
+}
+
 func parseJSONPath(raw string) ([]jsonPathToken, error) {
 	path := strings.TrimSpace(raw)
 	if path == "" {

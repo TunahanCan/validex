@@ -15,10 +15,13 @@ import (
 	"sync"
 	"time"
 
+	"validex/internal/appidentity"
 	"validex/internal/core"
 	"validex/internal/httpexec"
 	"validex/internal/mockserver"
+	"validex/internal/perftest"
 	"validex/internal/requesttemplate"
+	"validex/internal/webhookcatcher"
 )
 
 var errInvalidToolOperation = errors.New("invalid tool operation")
@@ -34,7 +37,6 @@ const (
 	maxHTTPRequestTimeoutMS        = 300_000
 	maxConcurrentHTTPRequests      = 4
 	maxCachedOpenAPISpecs          = 8
-	maxObservedCoverageEntries     = 10_000
 )
 
 type toolOperation struct {
@@ -54,26 +56,26 @@ const (
 )
 
 type Bridge struct {
-	mu                sync.Mutex
-	mockMu            sync.Mutex
-	lifecycleMu       sync.Mutex
-	lifecycleState    bridgeLifecycleState
-	ctx               context.Context
-	lifecycleCtx      context.Context
-	lifecycleCancel   context.CancelFunc
-	collectionLibrary *collectionLibraryService
-	httpExecutor      *httpexec.Executor
-	requestSlots      chan struct{}
-	cancels           map[string]*requestOperation
-	toolCancels       map[string]*toolOperation
-	specs             map[string][]core.Endpoint
-	specOrder         []string
-	mock              *mockserver.Server
-	observed          map[string]int
-	observedOrder     []string
-	observedNext      int
-	filePicker        filePicker
-	fileSaver         fileSaver
+	mu                  sync.Mutex
+	mockMu              sync.Mutex
+	lifecycleMu         sync.Mutex
+	lifecycleState      bridgeLifecycleState
+	ctx                 context.Context
+	lifecycleCtx        context.Context
+	lifecycleCancel     context.CancelFunc
+	collectionLibrary   *collectionLibraryService
+	httpExecutor        *httpexec.Executor
+	requestSlots        chan struct{}
+	cancels             map[string]*requestOperation
+	toolCancels         map[string]*toolOperation
+	performance         *perftest.Manager
+	specs           map[string][]core.Endpoint
+	specSources     map[string]string
+	specOrder       []string
+	mock            *mockserver.Server
+	webhooks        *webhookcatcher.Catcher
+	filePicker      filePicker
+	fileSaver       fileSaver
 }
 
 func NewBridge() *Bridge {
@@ -95,16 +97,17 @@ func newBridge(collectionRepository collectionLibraryRepository) *Bridge {
 		httpExecutor: httpexec.NewExecutor(httpexec.ExecutorConfig{
 			MaxResponseHeaderBytes: maxHTTPResponseHeaderBytes,
 		}),
-		requestSlots:  make(chan struct{}, maxConcurrentHTTPRequests),
-		cancels:       map[string]*requestOperation{},
-		toolCancels:   map[string]*toolOperation{},
-		specs:         map[string][]core.Endpoint{},
-		specOrder:     make([]string, 0, maxCachedOpenAPISpecs),
-		mock:          mockserver.New(mockserver.Options{}),
-		observed:      map[string]int{},
-		observedOrder: make([]string, 0, maxObservedCoverageEntries),
-		filePicker:    systemFilePicker{},
-		fileSaver:     systemFileSaver{},
+		requestSlots:   make(chan struct{}, maxConcurrentHTTPRequests),
+		cancels:        map[string]*requestOperation{},
+		toolCancels:    map[string]*toolOperation{},
+		performance:    perftest.NewManager(perftest.ManagerOptions{}),
+		specs:       map[string][]core.Endpoint{},
+		specSources: map[string]string{},
+		specOrder:   make([]string, 0, maxCachedOpenAPISpecs),
+		mock:        mockserver.New(mockserver.Options{}),
+		webhooks:    webhookcatcher.New(),
+		filePicker:  systemFilePicker{},
+		fileSaver:   systemFileSaver{},
 	}
 }
 
@@ -170,6 +173,12 @@ func Shutdown(b *Bridge) func(context.Context) {
 		if b.httpExecutor != nil {
 			b.httpExecutor.CloseIdleConnections()
 		}
+		if b.performance != nil {
+			_ = b.performance.Close()
+		}
+		if b.webhooks != nil {
+			b.webhooks.Shutdown()
+		}
 		b.mockMu.Lock()
 		b.mu.Lock()
 		mock := b.mock
@@ -189,9 +198,10 @@ func Shutdown(b *Bridge) func(context.Context) {
 
 func (b *Bridge) Bootstrap() BootstrapData {
 	return BootstrapData{
-		AppVersion:    "0.2.0",
+		AppVersion:    appidentity.CurrentVersion(),
 		WorkspaceID:   "validex-workspace",
 		WorkspaceName: "Validex Workspace",
+		Portable:      isPortableModeEnv(),
 		Environments: []EnvironmentSummary{
 			{ID: "none", Name: "No Environment", Variables: map[string]string{}},
 			{ID: "local", Name: "Local", Variables: map[string]string{"baseUrl": "http://localhost:8080"}},
@@ -323,8 +333,12 @@ func (b *Bridge) SendRequest(input RequestInput) SendResult {
 		}
 	}
 
-	headers := make([]httpexec.HeaderField, 0, len(input.Headers))
+	headers := make([]httpexec.HeaderField, 0, len(input.Headers)+1)
+	contentTypeDeclared := false
 	for _, header := range input.Headers {
+		if strings.EqualFold(strings.TrimSpace(header.Key), "Content-Type") {
+			contentTypeDeclared = true
+		}
 		if !header.Enabled || strings.TrimSpace(header.Key) == "" {
 			continue
 		}
@@ -368,6 +382,12 @@ func (b *Bridge) SendRequest(input RequestInput) SendResult {
 			Value: value,
 		})
 	}
+	body := []byte(resolvedBody)
+	headers = httpexec.AppendDefaultJSONContentType(
+		headers,
+		body,
+		contentTypeDeclared,
+	)
 
 	executor := b.httpExecutor
 	if executor == nil {
@@ -383,7 +403,7 @@ func (b *Bridge) SendRequest(input RequestInput) SendResult {
 		Method:  strings.TrimSpace(input.Method),
 		URL:     resolvedURL,
 		Headers: headers,
-		Body:    []byte(resolvedBody),
+		Body:    body,
 	}, httpexec.Options{
 		RequestBodyLimit:     maxHTTPRequestBodyBytes,
 		ResponseBodyLimit:    maxHTTPResponseBodyBytes,
@@ -391,6 +411,7 @@ func (b *Bridge) SendRequest(input RequestInput) SendResult {
 		MaxContentEncodings:  maxHTTPContentEncodingLayers,
 		RedirectPolicy:       httpexec.StopAtFirstResponse,
 		SuppressDefaultAgent: true,
+		InsecureSkipVerify:   input.InsecureSkipVerify,
 	})
 	if err != nil {
 		if errors.Is(err, httpexec.ErrResponseHeadersTooLarge) {
@@ -481,11 +502,6 @@ func (b *Bridge) SendRequest(input RequestInput) SendResult {
 			response.Headers.Get("X-Request-ID"),
 		)
 	}
-	b.recordObservedCallForContext(
-		sessionContext,
-		input.Method,
-		parsedURL.Path,
-	)
 
 	return SendResult{Response: &ResponseEnvelope{
 		RequestID: input.ID, StatusCode: response.StatusCode, Status: response.Status,
@@ -570,8 +586,17 @@ func (b *Bridge) ImportOpenAPI() ImportSpecResult {
 		return result
 	}
 
+	baseURL := ""
+	if doc != nil && len(doc.Servers) > 0 && doc.Servers[0] != nil {
+		baseURL = doc.Servers[0].URL
+	}
 	specID := fmt.Sprintf("spec-%d", time.Now().UnixNano())
-	if !b.cacheOpenAPISpecForContext(ctx, specID, endpoints) {
+	if !b.cacheOpenAPISpecWithSourceForContext(
+		ctx,
+		specID,
+		endpoints,
+		baseURL,
+	) {
 		result.Path = path
 		result.Error = newUserError(userErrorOpenAPISessionCanceled, nil, nil)
 		return result
@@ -581,9 +606,7 @@ func (b *Bridge) ImportOpenAPI() ImportSpecResult {
 		out.Title = doc.Info.Title
 		out.Version = doc.Info.Version
 	}
-	if doc != nil && len(doc.Servers) > 0 && doc.Servers[0] != nil {
-		out.BaseURL = doc.Servers[0].URL
-	}
+	out.BaseURL = baseURL
 	for _, endpoint := range endpoints {
 		id := endpoint.OperationID
 		if id == "" {
@@ -684,7 +707,7 @@ func (b *Bridge) ValidateOpenAPIResponse(input ContractCheckInput) ContractCheck
 func (b *Bridge) cacheOpenAPISpec(specID string, endpoints []core.Endpoint) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.cacheOpenAPISpecLocked(specID, endpoints)
+	b.cacheOpenAPISpecLocked(specID, endpoints, "")
 }
 
 func (b *Bridge) cacheOpenAPISpecForContext(
@@ -697,16 +720,35 @@ func (b *Bridge) cacheOpenAPISpecForContext(
 	if b.ctx == nil || b.lifecycleCtx != ctx || ctx.Err() != nil {
 		return false
 	}
-	b.cacheOpenAPISpecLocked(specID, endpoints)
+	b.cacheOpenAPISpecLocked(specID, endpoints, "")
+	return true
+}
+
+func (b *Bridge) cacheOpenAPISpecWithSourceForContext(
+	ctx context.Context,
+	specID string,
+	endpoints []core.Endpoint,
+	source string,
+) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.ctx == nil || b.lifecycleCtx != ctx || ctx.Err() != nil {
+		return false
+	}
+	b.cacheOpenAPISpecLocked(specID, endpoints, source)
 	return true
 }
 
 func (b *Bridge) cacheOpenAPISpecLocked(
 	specID string,
 	endpoints []core.Endpoint,
+	source string,
 ) {
 	if b.specs == nil {
 		b.specs = make(map[string][]core.Endpoint)
+	}
+	if b.specSources == nil {
+		b.specSources = make(map[string]string)
 	}
 	if _, exists := b.specs[specID]; exists {
 		for index, existingID := range b.specOrder {
@@ -717,12 +759,72 @@ func (b *Bridge) cacheOpenAPISpecLocked(
 		}
 	}
 	b.specs[specID] = append([]core.Endpoint(nil), endpoints...)
+	b.specSources[specID] = normalizedSpecCoverageSource(source)
 	b.specOrder = append(b.specOrder, specID)
 	for len(b.specOrder) > maxCachedOpenAPISpecs {
 		evictedID := b.specOrder[0]
 		b.specOrder = b.specOrder[1:]
 		delete(b.specs, evictedID)
+		delete(b.specSources, evictedID)
 	}
+}
+
+func coverageSourceForURL(value *neturl.URL) string {
+	if value == nil {
+		return ""
+	}
+	copyValue := *value
+	copyValue.RawQuery = ""
+	copyValue.Fragment = ""
+	copyValue.User = nil
+	return strings.TrimRight(copyValue.String(), "/")
+}
+
+func normalizedCoverageSource(raw string) string {
+	parsed, err := neturl.Parse(strings.TrimSpace(raw))
+	if err != nil || parsed.Host == "" ||
+		(parsed.Scheme != "http" && parsed.Scheme != "https") {
+		return ""
+	}
+	parsed.Scheme = strings.ToLower(parsed.Scheme)
+	parsed.Host = strings.ToLower(parsed.Host)
+	parsed.Path = ""
+	parsed.RawPath = ""
+	parsed.RawQuery = ""
+	parsed.Fragment = ""
+	parsed.User = nil
+	return strings.TrimRight(parsed.String(), "/")
+}
+
+func normalizedSpecCoverageSource(raw string) string {
+	parsed, err := neturl.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return ""
+	}
+	origin := normalizedCoverageSource(raw)
+	if origin == "" {
+		return ""
+	}
+	path := strings.TrimRight(parsed.EscapedPath(), "/")
+	if path == "" || path == "/" {
+		return origin
+	}
+	return origin + "/" + strings.TrimLeft(path, "/")
+}
+
+func coverageURLMatchesSpecSource(rawURL, rawSource string) bool {
+	requestURL, requestErr := neturl.Parse(strings.TrimSpace(rawURL))
+	sourceURL, sourceErr := neturl.Parse(strings.TrimSpace(rawSource))
+	if requestErr != nil || sourceErr != nil ||
+		normalizedCoverageSource(rawURL) != normalizedCoverageSource(rawSource) {
+		return false
+	}
+	sourcePath := strings.TrimRight(sourceURL.EscapedPath(), "/")
+	if sourcePath == "" || sourcePath == "/" {
+		return true
+	}
+	requestPath := strings.TrimRight(requestURL.EscapedPath(), "/")
+	return requestPath == sourcePath || strings.HasPrefix(requestPath, sourcePath+"/")
 }
 
 func (b *Bridge) runtimeContextIsCurrent(ctx context.Context) bool {

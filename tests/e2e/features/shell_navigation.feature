@@ -20,7 +20,7 @@ Feature: Navigate the Validex application shell
       | Requests    | Requests           |
       | Mock        | Mock Server        |
       | JSON        | JSON Lab           |
-      | Diagnostics | Diagnostics        |
+      | Diagnostics | Backend Lab        |
       | Performance | Performance        |
 
   @palette @keyboard

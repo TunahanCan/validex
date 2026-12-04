@@ -1,3 +1,5 @@
+import { templateVariableSegments } from "./templateVariables.js";
+
 export interface URLQueryRow {
   id: string;
   index: number;
@@ -26,9 +28,6 @@ interface RawURLParts {
   query: string | null;
   fragment: string;
 }
-
-const templateExpression =
-  /\{\{\s*[A-Za-z_][A-Za-z0-9_.-]*\s*\}\}/g;
 
 function splitRawURL(rawURL: string): RawURLParts {
   const fragmentIndex = rawURL.indexOf("#");
@@ -67,16 +66,13 @@ function safelyDecodeQueryComponent(rawValue: string): string {
 }
 
 function encodeQueryComponent(value: string): string {
-  let encoded = "";
-  let cursor = 0;
-
-  for (const match of value.matchAll(templateExpression)) {
-    const index = match.index ?? cursor;
-    encoded += encodeURIComponent(value.slice(cursor, index));
-    encoded += match[0];
-    cursor = index + match[0].length;
-  }
-  return encoded + encodeURIComponent(value.slice(cursor));
+  return templateVariableSegments(value)
+    .map((segment) =>
+      segment.kind === "variable"
+        ? segment.raw
+        : encodeURIComponent(segment.value),
+    )
+    .join("");
 }
 
 function rowFromSegment(rawSegment: string, index: number): URLQueryRow {

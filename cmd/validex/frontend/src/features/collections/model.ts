@@ -18,7 +18,9 @@ export interface RequestCollection {
 export interface SavedRequest {
   id: string;
   collectionId: string;
+  folderPath?: string[];
   literalValues?: boolean;
+  insecureSkipVerify?: boolean;
   name: string;
   method: HTTPMethod;
   url: string;
@@ -31,8 +33,26 @@ export interface SavedRequest {
 
 export type SavedRequestSnapshot = Pick<
   RequestTab,
-  "name" | "method" | "url" | "headers" | "body" | "literalValues"
->;
+  | "name"
+  | "method"
+  | "url"
+  | "headers"
+  | "body"
+  | "literalValues"
+  | "insecureSkipVerify"
+> & {
+  folderPath?: string[];
+};
+
+export function normalizeFolderPath(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const cleaned = value
+    .filter((segment): segment is string => typeof segment === "string")
+    .map((segment) => segment.trim().replace(/\s+/g, " ").slice(0, COLLECTION_NAME_LENGTH_LIMITS[1]))
+    .filter((segment) => segment.length > 0)
+    .slice(0, 10);
+  return cleaned.length > 0 ? cleaned : undefined;
+}
 
 export type OpenRequestSnapshot = SavedRequestSnapshot &
   Required<Pick<RequestTab, "savedRequestId" | "collectionId">>;
@@ -49,6 +69,20 @@ export function normalizedLibraryName(
   return normalized;
 }
 
+export function duplicatedLibraryName(
+  sourceName: string,
+  rawSuffix: string,
+  limits: NameLengthLimits,
+): string | undefined {
+  const suffix = rawSuffix.trim().replace(/\s+/g, " ");
+  if (!suffix) return undefined;
+  const maximum = limits[1];
+  const availableSourceLength = maximum - suffix.length - 1;
+  if (availableSourceLength < limits[0]) return undefined;
+  const source = sourceName.slice(0, availableSourceLength).trimEnd();
+  return normalizedLibraryName(`${source} ${suffix}`, limits);
+}
+
 export function cloneRequestHeaders(
   headers: readonly KeyValue[],
 ): KeyValue[] {
@@ -62,6 +96,7 @@ export function createOpenRequestSnapshot(
     savedRequestId: request.id,
     collectionId: request.collectionId,
     literalValues: request.literalValues,
+    insecureSkipVerify: request.insecureSkipVerify,
     name: request.name,
     method: request.method,
     url: request.url,

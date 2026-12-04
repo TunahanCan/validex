@@ -198,6 +198,18 @@ export function mountStatusBar(
                     ${activeStatus}
                   </span>
                 `}
+            ${bootstrap.portable
+              ? html`
+                  <span
+                    class="statusbar-portable-badge"
+                    data-portable-badge
+                    title="${t("status.portableTitle")}"
+                  >
+                    ${icon("collection", 10)}
+                    ${t("status.portableBadge")}
+                  </span>
+                `
+              : ""}
             <span class="statusbar-version">Validex ${bootstrap.appVersion}</span>
           </div>
         </footer>

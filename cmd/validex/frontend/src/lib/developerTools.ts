@@ -5,33 +5,6 @@ export interface JSONDifference {
   right?: unknown;
 }
 
-export interface SpringFieldError {
-  field: string;
-  message: string;
-  rejectedValue?: unknown;
-}
-
-export interface SpringErrorAnalysis {
-  recognized: boolean;
-  category:
-    | "problem-detail"
-    | "validation"
-    | "unauthorized"
-    | "forbidden"
-    | "not-found"
-    | "conflict"
-    | "server-error"
-    | "http-error";
-  title: string;
-  detail: string;
-  status: number;
-  type?: string;
-  instance?: string;
-  exception?: string;
-  traceId?: string;
-  fieldErrors: SpringFieldError[];
-}
-
 export interface JWTAnalysis {
   header: Record<string, unknown>;
   payload: Record<string, unknown>;
@@ -45,7 +18,8 @@ export interface JWTAnalysis {
   expiresAt?: number;
   notBefore?: number;
   expired: boolean;
-  active: boolean;
+  withinDeclaredTimeWindow: boolean;
+  invalidTimeClaims: string[];
   signaturePresent: boolean;
 }
 
@@ -55,6 +29,7 @@ export type DeveloperToolErrorCode =
   | "jsonpath.root"
   | "jsonpath.unsupported"
   | "jsonpath.missing"
+  | "jwt.tooLarge"
   | "jwt.threeParts"
   | "jwt.invalidBase64"
   | "jwt.invalidJSON"
@@ -242,130 +217,6 @@ function firstString(...values: unknown[]): string | undefined {
   );
 }
 
-function fieldErrorsFrom(value: unknown): SpringFieldError[] {
-  if (!Array.isArray(value)) return [];
-  return value.flatMap((item) => {
-    const candidate = record(item);
-    if (!candidate) return [];
-    const field = firstString(
-      candidate.field,
-      candidate.property,
-      candidate.path,
-      candidate.fieldName,
-    );
-    const message = firstString(
-      candidate.defaultMessage,
-      candidate.message,
-      candidate.reason,
-    );
-    if (!field || !message) return [];
-    return [
-      {
-        field,
-        message,
-        rejectedValue: candidate.rejectedValue ?? candidate.invalidValue,
-      },
-    ];
-  });
-}
-
-function traceFromHeaders(headers: Record<string, string[]>): string | undefined {
-  const normalized = Object.fromEntries(
-    Object.entries(headers).map(([key, value]) => [key.toLowerCase(), value]),
-  );
-  const traceparent = normalized.traceparent?.[0]?.trim();
-  const traceparentMatch = traceparent?.match(
-    /^(?!ff)[0-9a-f]{2}-((?!0{32})[0-9a-f]{32})-((?!0{16})[0-9a-f]{16})-[0-9a-f]{2}$/i,
-  );
-  return firstString(
-    traceparentMatch?.[1],
-    normalized["x-trace-id"]?.[0],
-    normalized["x-request-id"]?.[0],
-  );
-}
-
-export function analyzeSpringError(
-  rawBody: string,
-  status: number,
-  headers: Record<string, string[]> = {},
-): SpringErrorAnalysis {
-  let body: Record<string, unknown> = {};
-  try {
-    body = record(JSON.parse(rawBody)) ?? {};
-  } catch {
-    body = {};
-  }
-  const fieldErrors = [
-    ...fieldErrorsFrom(body.errors),
-    ...fieldErrorsFrom(body.fieldErrors),
-    ...fieldErrorsFrom(body.violations),
-  ];
-  const type = firstString(body.type);
-  const instance = firstString(body.instance, body.path);
-  const exception = firstString(body.exception, body.errorClass);
-  const traceId = firstString(
-    body.traceId,
-    body.traceID,
-    body.requestId,
-    traceFromHeaders(headers),
-  );
-  const problemDetail =
-    typeof body.title === "string" &&
-    typeof body.status === "number" &&
-    (typeof body.detail === "string" || Boolean(type || instance));
-  const validation = fieldErrors.length > 0;
-  const category: SpringErrorAnalysis["category"] = problemDetail
-    ? "problem-detail"
-    : validation
-      ? "validation"
-      : status === 401
-        ? "unauthorized"
-        : status === 403
-          ? "forbidden"
-          : status === 404
-            ? "not-found"
-            : status === 409
-              ? "conflict"
-              : status >= 500
-                ? "server-error"
-                : "http-error";
-  const defaultTitles: Record<SpringErrorAnalysis["category"], string> = {
-    "problem-detail": "Problem Detail",
-    validation: "Bean Validation hatası",
-    unauthorized: "Kimlik doğrulama gerekli",
-    forbidden: "Bu işlem için yetki yok",
-    "not-found": "Kaynak veya endpoint bulunamadı",
-    conflict: "Kaynak çakışması",
-    "server-error": "Sunucu hatası",
-    "http-error": "HTTP hatası",
-  };
-  return {
-    recognized:
-      problemDetail ||
-      validation ||
-      status === 401 ||
-      status === 403 ||
-      status === 404 ||
-      status === 409 ||
-      status >= 500,
-    category,
-    title: firstString(body.title, body.error, defaultTitles[category])!,
-    detail: firstString(
-      body.detail,
-      body.message,
-      body.error_description,
-      "Response ayrıntı içermiyor.",
-    )!,
-    status:
-      typeof body.status === "number" ? body.status : status,
-    type,
-    instance,
-    exception,
-    traceId,
-    fieldErrors,
-  };
-}
-
 function decodeBase64URL(value: string): string {
   const normalized = value.replaceAll("-", "+").replaceAll("_", "/");
   const padded = normalized.padEnd(Math.ceil(normalized.length / 4) * 4, "=");
@@ -391,7 +242,14 @@ function stringList(value: unknown): string[] {
 }
 
 export function analyzeJWT(input: string, now = Date.now()): JWTAnalysis {
+  const maxJWTBytes = 64 << 10;
+  if (input.length > maxJWTBytes + 32) {
+    throw new DeveloperToolError("jwt.tooLarge");
+  }
   const token = input.trim().replace(/^Bearer\s+/i, "");
+  if (token.length > maxJWTBytes) {
+    throw new DeveloperToolError("jwt.tooLarge");
+  }
   const parts = token.split(".");
   if (parts.length !== 3) {
     throw new DeveloperToolError("jwt.threeParts");
@@ -408,8 +266,19 @@ export function analyzeJWT(input: string, now = Date.now()): JWTAnalysis {
     });
   }
   const nowSeconds = Math.floor(now / 1000);
-  const expiresAt = typeof payload.exp === "number" ? payload.exp : undefined;
-  const notBefore = typeof payload.nbf === "number" ? payload.nbf : undefined;
+	const expiresAt =
+	  typeof payload.exp === "number" && Number.isFinite(payload.exp)
+	    ? payload.exp
+	    : undefined;
+	const notBefore =
+	  typeof payload.nbf === "number" && Number.isFinite(payload.nbf)
+	    ? payload.nbf
+	    : undefined;
+  const invalidTimeClaims = ["exp", "nbf"].filter(
+	(claim) =>
+	  payload[claim] !== undefined &&
+	  (typeof payload[claim] !== "number" || !Number.isFinite(payload[claim])),
+  );
   const realmAccess = record(payload.realm_access);
   const resourceAccess = record(payload.resource_access);
   const nestedRoles = [
@@ -444,9 +313,11 @@ export function analyzeJWT(input: string, now = Date.now()): JWTAnalysis {
     expiresAt,
     notBefore,
     expired: expiresAt !== undefined && expiresAt <= nowSeconds,
-    active:
+    withinDeclaredTimeWindow:
+      invalidTimeClaims.length === 0 &&
       (expiresAt === undefined || expiresAt > nowSeconds) &&
       (notBefore === undefined || notBefore <= nowSeconds),
+    invalidTimeClaims,
     signaturePresent: parts[2].length > 0,
   };
 }

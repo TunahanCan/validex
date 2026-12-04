@@ -9,7 +9,11 @@ import {
   isStandardHTTPMethod,
   methodAllowsBody,
 } from "../../lib/http.js";
-import { isSecretKey } from "../../lib/secrets.js";
+import {
+  isMaskedSecretValue,
+  isSecretKey,
+} from "../../lib/secrets.js";
+import { templateVariableSegments } from "../../lib/templateVariables.js";
 import { parseURLQuery } from "../../lib/urlQuery.js";
 import type {
   KeyValue,
@@ -17,6 +21,15 @@ import type {
   WorkspaceView,
 } from "../../lib/types.js";
 import type { RequestDraft } from "./draft.js";
+import {
+  REQUEST_BODY_LIVE_MAX_LINES,
+  analyzeRequestBody,
+  effectiveContentTypeHeader,
+  isAutomaticJSONContentTypeHeader,
+  type RequestBodyAnalysis,
+} from "../../features/requests/model/requestBody.js";
+import { getJSONPalette } from "../../features/json-lab/palette.js";
+import { tokenizeResponseBody } from "../../features/requests/model/responsePresentation.js";
 import {
   clampResponseSize,
   responseSizeMaximum,
@@ -33,6 +46,7 @@ export interface RequestWelcomeTool {
 }
 
 export interface RequestVariablesPresentation {
+  environmentID: string;
   environmentName: string;
   values: Readonly<Record<string, string>>;
   overridden: ReadonlySet<string>;
@@ -56,6 +70,8 @@ export interface RequestRenderState {
   activeTabID: string;
   activeEnvironmentID: string;
   environmentVariables: Readonly<Record<string, Readonly<Record<string, string>>>>;
+  customEnvironments?: readonly unknown[];
+  globalVariables?: Readonly<Record<string, string>>;
   responseSize: number;
   responsePlacement: string;
 }
@@ -71,6 +87,8 @@ export function requestRenderScope(
     state.activeTabID !== previous.activeTabID ||
     state.activeEnvironmentID !== previous.activeEnvironmentID ||
     state.environmentVariables !== previous.environmentVariables ||
+    state.customEnvironments !== previous.customEnvironments ||
+    state.globalVariables !== previous.globalVariables ||
     state.responseSize !== previous.responseSize ||
     state.responsePlacement !== previous.responsePlacement;
   if (!presentationChanged) return "none";
@@ -90,6 +108,8 @@ export function requestRenderScope(
     active === previousActive &&
     state.activeEnvironmentID === previous.activeEnvironmentID &&
     state.environmentVariables === previous.environmentVariables &&
+    state.customEnvironments === previous.customEnvironments &&
+    state.globalVariables === previous.globalVariables &&
     state.responseSize === previous.responseSize &&
     state.responsePlacement === previous.responsePlacement
   ) {
@@ -125,6 +145,9 @@ export function requestTabItemsMarkup(
         reorderable && index < tabs.length - 1
           ? "Alt+Shift+ArrowRight"
           : "",
+        tab.id === activeTabID && !tab.running
+          ? "Meta+D Control+D"
+          : "",
       ]
         .filter(Boolean)
         .join(" ");
@@ -150,7 +173,10 @@ export function requestTabItemsMarkup(
             aria-keyshortcuts="${shortcuts}"
             title="${t("requests.tabs.renameNamed", {
               name: tab.name,
-            })} · ${t("requests.tabs.renameHint")}"
+            })} · ${t("requests.tabs.renameHint")}${tab.id === activeTabID &&
+            !tab.running
+              ? ` · ${t("requests.tabs.duplicateShortcut")}`
+              : ""}"
             tabindex="${tab.id === activeTabID ? "0" : "-1"}"
             draggable="${reorderable}"
           >
@@ -456,16 +482,33 @@ function headersMarkup(
                   index: index + 1,
                 })}"
               />
-              <button
-                type="button"
-                class="icon-button"
-                data-action="remove-header"
-                data-index="${index}"
-                ${disabled ? "disabled" : ""}
-                aria-label="${t("requests.editor.headers.delete")}"
-              >
-                ${icon("trash", 13)}
-              </button>
+              ${isAutomaticJSONContentTypeHeader(header)
+                ? html`
+                    <span
+                      class="icon-button generated-header-indicator"
+                      role="img"
+                      aria-label="${t(
+                        "requests.editor.body.generatedHeaderDescription",
+                      )}"
+                      title="${t(
+                        "requests.editor.body.generatedHeaderDescription",
+                      )}"
+                    >
+                      ${icon("info", 13)}
+                    </span>
+                  `
+                : html`
+                    <button
+                      type="button"
+                      class="icon-button"
+                      data-action="remove-header"
+                      data-index="${index}"
+                      ${disabled ? "disabled" : ""}
+                      aria-label="${t("requests.editor.headers.delete")}"
+                    >
+                      ${icon("trash", 13)}
+                    </button>
+                  `}
             </div>
           `,
         )}
@@ -564,9 +607,12 @@ function variablesMarkup(
   literalValues: boolean,
 ): TrustedHTMLFragment {
   const entries = Object.entries(variables.values);
-  const scope = t("requests.editor.variables.scope", {
-    name: variables.environmentName,
-  });
+  const scope =
+    variables.environmentID === "none"
+      ? t("requests.editor.variables.scope.none")
+      : t("requests.editor.variables.scope", {
+          name: variables.environmentName,
+        });
   return html`
     <section
       class="variables-editor editor-section"
@@ -721,6 +767,186 @@ function variablesMarkup(
   `;
 }
 
+export function requestBodyHighlightMarkup(
+  body: string,
+  analysis: RequestBodyAnalysis = analyzeRequestBody(body),
+): TrustedHTMLFragment {
+  if (analysis.previewLimited) return html``;
+  if (analysis.kind !== "json") {
+    return html`<span class="response-syntax-plain">${body}</span>`;
+  }
+  const { tokens } = tokenizeResponseBody(body, "json");
+  return html`${tokens.map(
+    (token) =>
+      html`<span class="response-syntax-${token.kind}">${token.text}</span>`,
+  )}`;
+}
+
+export function requestBodyLineNumbers(lineCount: number): string {
+  if (lineCount > REQUEST_BODY_LIVE_MAX_LINES) return "";
+  return Array.from({ length: lineCount }, (_, index) => index + 1).join("\n");
+}
+
+function requestBodyMarkup(
+  tab: RequestTab,
+  draft: RequestDraft,
+): TrustedHTMLFragment {
+  const analysis = analyzeRequestBody(draft.body);
+  const contentType = effectiveContentTypeHeader(draft.headers);
+  const automaticContentType = contentType
+    ? isAutomaticJSONContentTypeHeader(contentType)
+    : analysis.validity === "valid";
+  const contentTypeState = contentType?.enabled === false
+    ? "suppressed"
+    : automaticContentType
+      ? "automatic"
+      : contentType
+        ? "explicit"
+        : "none";
+  const kindLabel = analysis.kind === "json"
+    ? t("requests.editor.body.kindJSON")
+    : t("requests.editor.body.kindRaw");
+  const validityLabel =
+    analysis.validity === "valid"
+      ? t("requests.editor.body.validJSON")
+      : analysis.validity === "invalid"
+        ? t("requests.editor.body.invalidJSONShort")
+        : analysis.validity === "skipped"
+          ? t("requests.editor.body.previewPaused")
+          : analysis.validity === "empty"
+            ? t("requests.editor.body.empty")
+            : t("requests.editor.body.raw");
+  const contentTypeLabel =
+    contentTypeState === "suppressed"
+      ? t("requests.editor.body.contentTypeDisabled")
+      : contentTypeState === "automatic"
+        ? t("requests.editor.body.contentTypeAutomatic")
+        : contentType
+          ? t("requests.editor.body.contentTypeExplicit", {
+              value: contentType.value || "—",
+            })
+          : t("requests.editor.body.contentTypeNone");
+  const validityIcon: IconName =
+    analysis.validity === "valid"
+      ? "check"
+      : analysis.validity === "invalid"
+        ? "warning"
+        : "info";
+  const palette = getJSONPalette();
+  return html`
+    <section
+      class="body-editor editor-section"
+      data-request-body-editor
+      data-json-palette="${palette}"
+      data-request-body-kind="${analysis.kind}"
+      data-request-body-validity="${analysis.validity}"
+      data-request-body-content-type="${contentTypeState}"
+      data-request-body-preview="${analysis.previewLimited ? "limited" : "syntax"}"
+      aria-labelledby="request-body-title-${tab.id}"
+      aria-describedby="request-body-description-${tab.id} request-body-status-${tab.id}"
+    >
+      <div class="body-editor-toolbar">
+        <div class="body-editor-context">
+          <span
+            class="body-format-label"
+            id="request-body-title-${tab.id}"
+            data-request-body-kind-label
+          >
+            <span aria-hidden="true">{ }</span> ${kindLabel}
+          </span>
+          <span
+            class="body-validity ${analysis.validity}"
+            data-request-body-validation
+          >
+            ${icon(validityIcon, 13)}
+            <span data-request-body-validity-label>${validityLabel}</span>
+          </span>
+          <span
+            class="body-content-type ${contentTypeState}"
+            data-request-body-content-type-label
+            title="${contentTypeLabel}"
+          >
+            ${contentTypeLabel}
+          </span>
+        </div>
+        <div class="body-editor-actions">
+          <button
+            type="button"
+            class="button ghost sm"
+            data-action="format-body"
+            title="${t("requests.editor.body.format")}"
+            ${tab.running ? "disabled" : ""}
+          >
+            ${icon("braces", 13)}
+            <span>${t("requests.editor.body.format")}</span>
+          </button>
+          <button
+            type="button"
+            class="button ghost sm"
+            data-action="minify-body"
+            title="${t("requests.editor.body.minify")}"
+            ${tab.running ? "disabled" : ""}
+          >
+            ${icon("code", 13)}
+            <span>${t("requests.editor.body.minify")}</span>
+          </button>
+        </div>
+      </div>
+      <p class="sr-only" id="request-body-description-${tab.id}">
+        ${t("requests.editor.body.description")}
+      </p>
+      <div class="request-body-code-editor">
+        <pre
+          class="request-body-line-numbers"
+          data-request-body-lines
+          aria-hidden="true"
+        >${analysis.previewLimited ? "" : requestBodyLineNumbers(analysis.lineCount)}</pre>
+        <div class="request-body-code-stage">
+          <pre
+            class="native-code-editor request-body-code-highlight"
+            data-request-body-highlight
+            aria-hidden="true"
+          >${requestBodyHighlightMarkup(draft.body, analysis)}${analysis.previewLimited ? "" : "\n"}</pre>
+          <textarea
+            class="native-code-editor request-body-code-textarea"
+            name="body"
+            data-request-body-input
+            wrap="off"
+            spellcheck="false"
+            placeholder="${t("requests.editor.body.placeholder")}"
+            aria-label="${t("requests.editor.body.title")}"
+            aria-invalid="${analysis.validity === "invalid" ? "true" : "false"}"
+            aria-describedby="request-body-description-${tab.id} request-body-status-${tab.id}"
+            ${tab.running ? "disabled" : ""}
+          >${draft.body}</textarea>
+        </div>
+      </div>
+      <footer
+        class="body-editor-status"
+        id="request-body-status-${tab.id}"
+        data-request-body-status
+      >
+        <span data-request-body-status-validity>${validityLabel}</span>
+        <span class="sr-only" data-request-body-status-content-type>
+          ${contentTypeLabel}
+        </span>
+        <span data-request-body-metric-separator aria-hidden="true">·</span>
+        <span data-request-body-status-lines>
+          ${t("requests.editor.body.lineCount", {
+            count: analysis.lineCount,
+          })}
+        </span>
+        <span data-request-body-metric-separator aria-hidden="true">·</span>
+        <span data-request-body-status-bytes>
+          ${t("requests.editor.body.byteCount", {
+            count: analysis.byteCount,
+          })}
+        </span>
+      </footer>
+    </section>
+  `;
+}
+
 function editorMarkup(
   tab: RequestTab,
   draft: RequestDraft,
@@ -799,53 +1025,7 @@ function editorMarkup(
             ? headersMarkup(draft.headers, tab.running)
             : section === "body"
               ? methodAllowsBody(draft.method)
-                ? html`
-                    <section
-                      class="body-editor editor-section"
-                      aria-labelledby="request-body-title-${tab.id}"
-                      aria-describedby="request-body-description-${tab.id}"
-                    >
-                      <header class="section-intro compact">
-                        <div>
-                          <h2 id="request-body-title-${tab.id}">
-                            ${t("requests.editor.body.title")}
-                          </h2>
-                          <p id="request-body-description-${tab.id}">
-                            ${t("requests.editor.body.description")}
-                          </p>
-                        </div>
-                      </header>
-                      <div class="body-editor-toolbar">
-                        <button
-                          type="button"
-                          class="button ghost sm"
-                          data-action="format-body"
-                          title="${t("requests.editor.body.format")}"
-                          ${tab.running ? "disabled" : ""}
-                        >
-                          ${t("requests.editor.body.format")}
-                        </button>
-                        <button
-                          type="button"
-                          class="button ghost sm"
-                          data-action="minify-body"
-                          title="${t("requests.editor.body.minify")}"
-                          ${tab.running ? "disabled" : ""}
-                        >
-                          ${t("requests.editor.body.minify")}
-                        </button>
-                      </div>
-                      <textarea
-                        class="code-editor native-code-editor"
-                        name="body"
-                        spellcheck="false"
-                        placeholder="${t("requests.editor.body.placeholder")}"
-                        aria-label="${t("requests.editor.body.title")}"
-                        aria-describedby="request-body-description-${tab.id}"
-                        ${tab.running ? "disabled" : ""}
-                      >${draft.body}</textarea>
-                    </section>
-                  `
+                ? requestBodyMarkup(tab, draft)
                 : html`
                     <div class="empty-state body-unavailable" role="status">
                       ${icon("info", 18)}
@@ -868,6 +1048,91 @@ function editorMarkup(
   `;
 }
 
+export function requestURLMirrorMarkup(
+  url: string,
+  values: Readonly<Record<string, string>>,
+  literalValues: boolean,
+  disabled = false,
+): TrustedHTMLFragment {
+  if (literalValues) return html``;
+  const segments = templateVariableSegments(url);
+  if (!segments.some((segment) => segment.kind === "variable")) return html``;
+
+  return html`
+    <div
+      class="request-url-mirror"
+      role="group"
+      aria-label="${t("requests.workbench.urlVariables")}"
+      data-url-variable-mirror
+    >
+      ${segments.map((segment) => {
+        if (segment.kind === "text") {
+          return html`<span class="request-url-text" aria-hidden="true"
+            >${segment.value}</span
+          >`;
+        }
+        const candidate = values[segment.key];
+        if (!candidate || isMaskedSecretValue(candidate)) {
+          const label = t("requests.workbench.createVariable", {
+            key: segment.key,
+          });
+          return html`
+            <button
+              type="button"
+              class="request-url-variable missing"
+              data-url-variable="${segment.key}"
+              data-url-variable-start="${segment.start}"
+              data-variable-state="missing"
+              data-action="create-missing-variable"
+              data-key="${segment.key}"
+              aria-label="${label}"
+              title="${label}"
+              ${disabled ? "disabled" : ""}
+            >${segment.raw}</button>
+          `;
+        }
+        if (isSecretKey(segment.key)) {
+          const label = t("requests.workbench.variableSecretHidden", {
+            key: segment.key,
+          });
+          return html`
+            <button
+              type="button"
+              class="request-url-variable secret"
+              data-url-variable="${segment.key}"
+              data-url-variable-start="${segment.start}"
+              data-url-variable-end="${segment.end}"
+              data-variable-state="secret"
+              data-action="edit-url-variable"
+              aria-label="${label}"
+              title="${label}"
+              ${disabled ? "disabled" : ""}
+            >${segment.raw}</button>
+          `;
+        }
+        const label = t("requests.workbench.variableValue", {
+          key: segment.key,
+          value: candidate,
+        });
+        return html`
+          <button
+            type="button"
+            class="request-url-variable resolved"
+            data-url-variable="${segment.key}"
+            data-url-variable-start="${segment.start}"
+            data-url-variable-end="${segment.end}"
+            data-variable-state="resolved"
+            data-action="edit-url-variable"
+            aria-label="${label}"
+            title="${candidate}"
+            ${disabled ? "disabled" : ""}
+          >${segment.raw}</button>
+        `;
+      })}
+    </div>
+  `;
+}
+
 export function workbenchMarkup({
   tab,
   draft,
@@ -886,6 +1151,7 @@ export function workbenchMarkup({
   const sendDisabled =
     unresolvedVariables.length > 0 || Boolean(validationError);
   const normalizedResponseSize = clampResponseSize(responseSize);
+  const verifyCertificates = !Boolean(draft.insecureSkipVerify);
 
   return html`
     <section
@@ -932,22 +1198,30 @@ export function workbenchMarkup({
                 `,
               )}
             </select>
-            <input
-              name="url"
-              class="request-url-input"
-              value="${draft.url}"
-              placeholder="${t("requests.workbench.urlPlaceholder")}"
-              aria-label="${t("requests.workbench.url")}"
-              aria-invalid="${visibleValidationError ? "true" : "false"}"
-              aria-describedby="${visibleValidationError ||
-              unresolvedVariables.length > 0
-                ? `request-validation-${tab.id}`
-                : `request-url-help-${tab.id}`}"
-              autocomplete="url"
-              autocapitalize="off"
-              spellcheck="false"
-              ${tab.running ? "disabled" : ""}
-            />
+            <div class="request-url-control">
+              <input
+                name="url"
+                class="request-url-input"
+                value="${draft.url}"
+                placeholder="${t("requests.workbench.urlPlaceholder")}"
+                aria-label="${t("requests.workbench.url")}"
+                aria-invalid="${visibleValidationError ? "true" : "false"}"
+                aria-describedby="${visibleValidationError ||
+                unresolvedVariables.length > 0
+                  ? `request-validation-${tab.id}`
+                  : `request-url-help-${tab.id}`}"
+                autocomplete="url"
+                autocapitalize="off"
+                spellcheck="false"
+                ${tab.running ? "disabled" : ""}
+              />
+              ${requestURLMirrorMarkup(
+                draft.url,
+                variables.values,
+                Boolean(tab.literalValues),
+                tab.running,
+              )}
+            </div>
           </div>
           ${tab.running
             ? html`
@@ -1011,6 +1285,73 @@ export function workbenchMarkup({
           >
             ${icon("more", 15)}
           </button>
+        </div>
+        <div
+          class="request-transport-settings${verifyCertificates
+            ? ""
+            : " unsafe"}"
+          data-tls-verification-state="${verifyCertificates
+            ? "enabled"
+            : "disabled"}"
+        >
+          <label class="request-tls-verification">
+            <input
+              type="checkbox"
+              name="verifyCertificates"
+              data-request-tls-verification
+              aria-describedby="request-tls-hint-${tab.id}"
+              ${verifyCertificates ? "checked" : ""}
+              ${tab.running ? "disabled" : ""}
+            />
+            <strong>${t("requests.workbench.tlsVerification")}</strong>
+          </label>
+          <span
+            class="request-tls-hint"
+            id="request-tls-hint-${tab.id}"
+          >
+            ${verifyCertificates ? "" : icon("warning", 12)}
+            ${t(
+              verifyCertificates
+                ? "requests.workbench.tlsVerificationEnabled"
+                : "requests.workbench.tlsVerificationDisabled",
+            )}
+          </span>
+          <div
+            class="response-placement-toggle"
+            role="group"
+            aria-label="${t("requests.layout.label")}"
+          >
+            <button
+              type="button"
+              class="response-placement-btn${responsePlacement === "horizontal"
+                ? " active"
+                : ""}"
+              data-action="set-response-placement"
+              data-placement="horizontal"
+              aria-pressed="${responsePlacement === "horizontal"
+                ? "true"
+                : "false"}"
+              title="${t("requests.layout.sideBySideTitle")}"
+            >
+              ${icon("split-horizontal", 13)}
+              <span>${t("requests.layout.sideBySide")}</span>
+            </button>
+            <button
+              type="button"
+              class="response-placement-btn${responsePlacement === "vertical"
+                ? " active"
+                : ""}"
+              data-action="set-response-placement"
+              data-placement="vertical"
+              aria-pressed="${responsePlacement === "vertical"
+                ? "true"
+                : "false"}"
+              title="${t("requests.layout.stackedTitle")}"
+            >
+              ${icon("split-vertical", 13)}
+              <span>${t("requests.layout.stacked")}</span>
+            </button>
+          </div>
         </div>
         ${unresolvedVariables.length === 0 && !visibleValidationError
           ? html`

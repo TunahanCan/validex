@@ -127,6 +127,42 @@ func registerRequestSteps(context *godog.ScenarioContext, world *browserWorld) {
 		steps.focusRemainsInRequestSection,
 	)
 	context.Step(
+		`^TLS certificate verification is enabled for the active request$`,
+		steps.tlsCertificateVerificationIsEnabled,
+	)
+	context.Step(
+		`^I (disable|enable) TLS certificate verification$`,
+		steps.setTLSCertificateVerification,
+	)
+	context.Step(
+		`^the last bridge request has TLS certificate verification "(disabled|enabled)"$`,
+		steps.lastBridgeRequestHasTLSCertificateVerification,
+	)
+	context.Step(
+		`^I enter a JSON request body with HTML-like text and enough lines to scroll$`,
+		steps.enterPolishedJSONRequestBody,
+	)
+	context.Step(
+		`^the JSON request body editor safely shows status, highlighting, line numbers, and synchronized scrolling$`,
+		steps.polishedJSONRequestBodyEditorIsSafe,
+	)
+	context.Step(
+		`^one generated application/json Content-Type header is visible$`,
+		steps.generatedJSONContentTypeHeaderIsVisible,
+	)
+	context.Step(
+		`^the last bridge request has exactly one enabled generated application/json Content-Type header$`,
+		steps.lastBridgeRequestHasGeneratedJSONContentType,
+	)
+	context.Step(
+		`^I disable the generated Content-Type header$`,
+		steps.disableGeneratedContentTypeHeader,
+	)
+	context.Step(
+		`^the last bridge request has no enabled Content-Type header$`,
+		steps.lastBridgeRequestHasNoEnabledContentType,
+	)
+	context.Step(
 		`^I am on the requests welcome screen$`,
 		steps.requestsWelcomeIsVisible,
 	)
@@ -598,6 +634,335 @@ func (s *requestSteps) haveEditableRequest() error {
 	return s.composeRequest("POST", requestTestURL)
 }
 
+func (s *requestSteps) tlsCertificateVerificationIsEnabled() error {
+	var state struct {
+		Checked bool `json:"checked"`
+		Exists  bool `json:"exists"`
+	}
+	if err := s.world.run(chromedp.Evaluate(
+		`(() => {
+			const checkbox = document.querySelector('[data-request-tls-verification]');
+			return { exists: Boolean(checkbox), checked: Boolean(checkbox?.checked) };
+		})()`,
+		&state,
+	)); err != nil {
+		return err
+	}
+	if !state.Exists || !state.Checked {
+		return fmt.Errorf("TLS certificate verification is not enabled by default: %+v", state)
+	}
+	return nil
+}
+
+func (s *requestSteps) setTLSCertificateVerification(action string) error {
+	wantChecked := action == "enable"
+	var changed bool
+	if err := s.world.run(chromedp.Evaluate(
+		fmt.Sprintf(
+			`(() => {
+				const checkbox = document.querySelector('[data-request-tls-verification]');
+				if (!(checkbox instanceof HTMLInputElement)) return false;
+				if (checkbox.checked !== %t) checkbox.click();
+				return checkbox.checked === %t;
+			})()`,
+			wantChecked,
+			wantChecked,
+		),
+		&changed,
+	)); err != nil {
+		return err
+	}
+	if !changed {
+		return fmt.Errorf("could not %s TLS certificate verification", action)
+	}
+	wantState := "disabled"
+	if wantChecked {
+		wantState = "enabled"
+	}
+	return requestWaitFor(
+		s.world,
+		fmt.Sprintf(
+			`document.querySelector('[data-tls-verification-state]')?.dataset.tlsVerificationState === %s`,
+			requestJSON(wantState),
+		),
+		"TLS certificate verification "+wantState,
+	)
+}
+
+func (s *requestSteps) lastBridgeRequestHasTLSCertificateVerification(
+	state string,
+) error {
+	wantInsecure := state == "disabled"
+	var matches bool
+	if err := s.world.run(chromedp.Evaluate(
+		fmt.Sprintf(
+			`(() => {
+				const calls = globalThis.__VALIDEX_E2E__.calls.filter(
+					(call) => call.method === "SendRequest"
+				);
+				return calls.length > 0 &&
+					calls.at(-1)?.input?.insecureSkipVerify === %t;
+			})()`,
+			wantInsecure,
+		),
+		&matches,
+	)); err != nil {
+		return err
+	}
+	if !matches {
+		return fmt.Errorf("last bridge request did not keep TLS verification %s", state)
+	}
+	return nil
+}
+
+func polishedJSONRequestBody() string {
+	lines := []string{
+		"{",
+		`  "user": "SahibindenWS",`,
+		`  "message": "</textarea><script data-request-body-injection>bad()</script>",`,
+		`  "active": true,`,
+		`  "shelfLife": 365,`,
+		`  "optional": null,`,
+		fmt.Sprintf(`  "longValue": %q,`, strings.Repeat("validex-", 48)),
+		`  "items": [`,
+	}
+	for index := 1; index <= 40; index++ {
+		comma := ","
+		if index == 40 {
+			comma = ""
+		}
+		lines = append(
+			lines,
+			fmt.Sprintf(
+				`    {"index": %d, "sku": "sahibinden-item-%02d"}%s`,
+				index,
+				index,
+				comma,
+			),
+		)
+	}
+	return strings.Join(append(lines, "  ]", "}"), "\n")
+}
+
+func (s *requestSteps) enterPolishedJSONRequestBody() error {
+	if err := requestSetValue(
+		s.world,
+		`[data-request-body-input]`,
+		polishedJSONRequestBody(),
+		false,
+	); err != nil {
+		return err
+	}
+	return requestWaitFor(
+		s.world,
+		`(() => {
+			const editor = document.querySelector("[data-request-body-editor]");
+			return editor?.dataset.requestBodyKind === "json" &&
+				editor.dataset.requestBodyValidity === "valid" &&
+				editor.dataset.requestBodyContentType === "automatic";
+		})()`,
+		"valid JSON request body analysis",
+	)
+}
+
+func (s *requestSteps) polishedJSONRequestBodyEditorIsSafe() error {
+	var result struct {
+		Present                bool     `json:"present"`
+		Kind                   string   `json:"kind"`
+		Validity               string   `json:"validity"`
+		ContentType            string   `json:"contentType"`
+		AccessibleName         string   `json:"accessibleName"`
+		Status                 string   `json:"status"`
+		HighlightHidden        bool     `json:"highlightHidden"`
+		HighlightPreserved     bool     `json:"highlightPreserved"`
+		InjectionSafe          bool     `json:"injectionSafe"`
+		TokenKinds             []string `json:"tokenKinds"`
+		LineCount              int      `json:"lineCount"`
+		GutterCount            int      `json:"gutterCount"`
+		GutterStartsAtOne      bool     `json:"gutterStartsAtOne"`
+		GutterEndsAtCount      bool     `json:"gutterEndsAtCount"`
+		VerticallyScrollable   bool     `json:"verticallyScrollable"`
+		HorizontallyScrollable bool     `json:"horizontallyScrollable"`
+		HighlightTopSynced     bool     `json:"highlightTopSynced"`
+		HighlightLeftSynced    bool     `json:"highlightLeftSynced"`
+		GutterTopSynced        bool     `json:"gutterTopSynced"`
+	}
+	if err := s.world.run(chromedp.Evaluate(
+		`(() => {
+			const surface = document.querySelector("[data-request-body-editor]");
+			const editor = surface?.querySelector("[data-request-body-input]");
+			const highlight = surface?.querySelector("[data-request-body-highlight]");
+			const gutter = surface?.querySelector("[data-request-body-lines]");
+			const status = surface?.querySelector("[data-request-body-status]");
+			if (!(editor instanceof HTMLTextAreaElement) || !highlight || !gutter) {
+				return { present: false };
+			}
+			const lineCount = editor.value.split(/\r\n|\r|\n/).length;
+			const gutterValues = (gutter.textContent || "")
+				.trim()
+				.split("\n")
+				.filter(Boolean)
+				.map(Number);
+			const tokenKinds = ["key", "string", "number", "literal", "punctuation"]
+				.filter((kind) => highlight.querySelector(".response-syntax-" + kind));
+			editor.scrollTop = editor.scrollHeight;
+			editor.scrollLeft = editor.scrollWidth;
+			editor.dispatchEvent(new Event("scroll"));
+			return {
+				present: true,
+				kind: surface.dataset.requestBodyKind || "",
+				validity: surface.dataset.requestBodyValidity || "",
+				contentType: surface.dataset.requestBodyContentType || "",
+				accessibleName: editor.getAttribute("aria-label") || "",
+				status: status?.textContent?.replace(/\s+/g, " ").trim() || "",
+				highlightHidden: highlight.getAttribute("aria-hidden") === "true",
+				highlightPreserved: highlight.textContent === editor.value + "\n",
+				injectionSafe: !highlight.querySelector(
+					"script, textarea, [data-request-body-injection]",
+				),
+				tokenKinds,
+				lineCount,
+				gutterCount: gutterValues.length,
+				gutterStartsAtOne: gutterValues[0] === 1,
+				gutterEndsAtCount: gutterValues.at(-1) === lineCount,
+				verticallyScrollable: editor.scrollHeight > editor.clientHeight &&
+					editor.scrollTop > 0,
+				horizontallyScrollable: editor.scrollWidth > editor.clientWidth &&
+					editor.scrollLeft > 0,
+				highlightTopSynced:
+					Math.abs(highlight.scrollTop - editor.scrollTop) <= 1,
+				highlightLeftSynced:
+					Math.abs(highlight.scrollLeft - editor.scrollLeft) <= 1,
+				gutterTopSynced: Math.abs(gutter.scrollTop - editor.scrollTop) <= 1,
+			};
+		})()`,
+		&result,
+	)); err != nil {
+		return err
+	}
+	wantKinds := []string{"key", "string", "number", "literal", "punctuation"}
+	if !result.Present || result.Kind != "json" || result.Validity != "valid" ||
+		result.ContentType != "automatic" || result.AccessibleName == "" ||
+		result.Status == "" || !result.HighlightHidden ||
+		!result.HighlightPreserved || !result.InjectionSafe ||
+		!result.GutterStartsAtOne || !result.GutterEndsAtCount ||
+		result.GutterCount != result.LineCount ||
+		!result.VerticallyScrollable || !result.HorizontallyScrollable ||
+		!result.HighlightTopSynced || !result.HighlightLeftSynced ||
+		!result.GutterTopSynced || strings.Join(result.TokenKinds, ",") !=
+		strings.Join(wantKinds, ",") {
+		return fmt.Errorf("polished JSON body editor contract failed: %+v", result)
+	}
+	return nil
+}
+
+func (s *requestSteps) generatedJSONContentTypeHeaderIsVisible() error {
+	var state struct {
+		Rows               int    `json:"rows"`
+		Enabled            bool   `json:"enabled"`
+		Value              string `json:"value"`
+		Description        string `json:"description"`
+		EnabledHeaderCount string `json:"enabledHeaderCount"`
+	}
+	if err := s.world.run(chromedp.Evaluate(
+		`(() => {
+			const rows = [...document.querySelectorAll("[data-header-row]")]
+				.filter((row) =>
+					(row.querySelector('[data-header-field="key"]')?.value || "")
+						.trim().toLowerCase() === "content-type"
+				);
+			const row = rows[0];
+			return {
+				rows: rows.length,
+				enabled: Boolean(row?.querySelector('[data-header-field="enabled"]')?.checked),
+				value: row?.querySelector('[data-header-field="value"]')?.value || "",
+				description:
+					row?.querySelector('[data-header-field="description"]')?.value || "",
+				enabledHeaderCount:
+					document.querySelector('[data-request-section="headers"] .count-badge')
+						?.textContent?.trim() || "",
+			};
+		})()`,
+		&state,
+	)); err != nil {
+		return err
+	}
+	if state.Rows != 1 || !state.Enabled || state.Value != "application/json" ||
+		strings.TrimSpace(state.Description) == "" || state.EnabledHeaderCount != "1" {
+		return fmt.Errorf("generated JSON Content-Type is not inspectable: %+v", state)
+	}
+	return nil
+}
+
+func (s *requestSteps) lastBridgeRequestHasGeneratedJSONContentType() error {
+	return requestWaitFor(
+		s.world,
+		`(() => {
+			const calls = globalThis.__VALIDEX_E2E__.calls.filter(
+				(call) => call.method === "SendRequest"
+			);
+			const headers = (calls.at(-1)?.input?.headers || []).filter(
+				(header) =>
+					String(header.key || "").trim().toLowerCase() === "content-type"
+			);
+			return headers.length === 1 &&
+				headers[0].enabled === true &&
+				headers[0].value === "application/json" &&
+				headers[0].source === "Generated";
+		})()`,
+		"one generated application/json bridge header",
+	)
+}
+
+func (s *requestSteps) disableGeneratedContentTypeHeader() error {
+	const selector = `[data-header-row] [data-header-field="enabled"]`
+	if err := requestWaitFor(
+		s.world,
+		`(() => {
+			const checkbox = document.querySelector(
+				'[data-header-row] [data-header-field="enabled"]'
+			);
+			return checkbox instanceof HTMLInputElement &&
+				checkbox.checked && !checkbox.disabled &&
+				document.querySelector("[data-request-form]")?.getAttribute("aria-busy") === "false";
+		})()`,
+		"enabled generated Content-Type checkbox after request completion",
+	); err != nil {
+		return err
+	}
+	if err := requestClick(s.world, selector); err != nil {
+		return err
+	}
+	return requestWaitFor(
+		s.world,
+		`document.querySelector(
+			'[data-header-row] [data-header-field="enabled"]'
+		)?.checked === false`,
+		"disabled generated Content-Type header",
+	)
+}
+
+func (s *requestSteps) lastBridgeRequestHasNoEnabledContentType() error {
+	return requestWaitFor(
+		s.world,
+		`(() => {
+			const calls = globalThis.__VALIDEX_E2E__.calls.filter(
+				(call) => call.method === "SendRequest"
+			);
+			const headers = calls.at(-1)?.input?.headers || [];
+			const contentTypes = headers.filter(
+				(header) =>
+					String(header.key || "").trim().toLowerCase() === "content-type"
+			);
+			return contentTypes.length === 1 &&
+				contentTypes[0].enabled === false &&
+				contentTypes[0].source === "Generated" &&
+				!contentTypes.some((header) => header.enabled);
+		})()`,
+		"generated Content-Type bridge opt-out",
+	)
+}
+
 func (s *requestSteps) openRequestSection(section string) error {
 	normalized, ok := requestEditorSection(section)
 	if !ok {
@@ -1055,19 +1420,21 @@ func (s *requestSteps) composerOffersCancelAndDisablesFields() error {
 		Method bool `json:"method"`
 		URL    bool `json:"url"`
 		Save   bool `json:"save"`
+		TLS    bool `json:"tls"`
 	}
 	if err := s.world.run(chromedp.Evaluate(
 		`({
 			cancel: Boolean(document.querySelector('[data-action="cancel-request"]')),
 			method: Boolean(document.querySelector('[name="method"]')?.disabled),
 			url: Boolean(document.querySelector('[name="url"]')?.disabled),
-			save: Boolean(document.querySelector('[data-action="save-request"]')?.disabled)
+			save: Boolean(document.querySelector('[data-action="save-request"]')?.disabled),
+			tls: Boolean(document.querySelector('[data-request-tls-verification]')?.disabled)
 		})`,
 		&state,
 	)); err != nil {
 		return err
 	}
-	if !state.Cancel || !state.Method || !state.URL || !state.Save {
+	if !state.Cancel || !state.Method || !state.URL || !state.Save || !state.TLS {
 		return fmt.Errorf("running composer remained mutable: %+v", state)
 	}
 	return nil
@@ -1637,7 +2004,72 @@ func requestClick(world *browserWorld, selector string) error {
 	if err := requestWaitVisible(world, selector); err != nil {
 		return err
 	}
-	return world.run(chromedp.Click(selector, chromedp.ByQuery))
+	if err := requestWaitForBrowserSettlement(world); err != nil {
+		return fmt.Errorf("settle browser before clicking %s: %w", selector, err)
+	}
+	var point struct {
+		Ready bool    `json:"ready"`
+		X     float64 `json:"x"`
+		Y     float64 `json:"y"`
+	}
+	if err := world.run(chromedp.Evaluate(
+		fmt.Sprintf(
+			`(() => {
+				const element = document.querySelector(%s);
+				if (!element) return { ready: false, x: 0, y: 0 };
+				element.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
+				const bounds = element.getBoundingClientRect();
+				const style = getComputedStyle(element);
+				return {
+					ready: style.visibility !== "hidden" &&
+						style.display !== "none" &&
+						!element.hidden &&
+						bounds.width > 0 &&
+						bounds.height > 0,
+					x: bounds.left + bounds.width / 2,
+					y: bounds.top + bounds.height / 2,
+				};
+			})()`,
+			requestJSON(selector),
+		),
+		&point,
+	)); err != nil {
+		return err
+	}
+	if !point.Ready {
+		return fmt.Errorf("click target %s was replaced or hidden", selector)
+	}
+	return world.run(chromedp.MouseClickXY(point.X, point.Y))
+}
+
+func requestWaitForBrowserSettlement(world *browserWorld) error {
+	var checkpoint int
+	if err := world.run(chromedp.Evaluate(
+		`(() => {
+			const checkpoint =
+				(globalThis.__VALIDEX_E2E_SETTLEMENT_SEQUENCE__ ?? 0) + 1;
+			globalThis.__VALIDEX_E2E_SETTLEMENT_SEQUENCE__ = checkpoint;
+			setTimeout(() => {
+				requestAnimationFrame(() => {
+					requestAnimationFrame(() => {
+						globalThis.__VALIDEX_E2E_SETTLEMENT_COMPLETE__ = checkpoint;
+					});
+				});
+			}, 0);
+			return checkpoint;
+		})()`,
+		&checkpoint,
+	)); err != nil {
+		return err
+	}
+	return requestWaitFor(
+		world,
+		fmt.Sprintf(
+			`globalThis.__VALIDEX_E2E_SETTLEMENT_COMPLETE__ >= %d`,
+			checkpoint,
+		),
+		"browser render settlement",
+	)
 }
 
 func requestWaitVisible(world *browserWorld, selector string) error {

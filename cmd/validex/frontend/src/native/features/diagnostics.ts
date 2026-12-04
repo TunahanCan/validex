@@ -1,4079 +1,1715 @@
 import {
-  delegate,
   eventElement,
   html,
   Lifecycle,
-  optionalElement,
   setHTML,
   type Disposable,
   type TrustedHTMLFragment,
 } from "../../core/dom.js";
-import { icon, type IconName } from "../../core/icons.js";
-import {
-  presentDialog,
-  type DialogHandle,
-} from "../../core/overlays.js";
-import {
-  getLocale,
-  subscribeLocale,
-  t,
-  type Translate,
-} from "../../i18n/locale.js";
+import { icon } from "../../core/icons.js";
+import { getLocale, subscribeLocale, t } from "../../i18n/locale.js";
 import { backend } from "../../lib/backend.js";
-import {
-  analyzeJWT,
-  analyzeSpringError,
-  type JWTAnalysis,
-  type SpringErrorAnalysis,
-} from "../../lib/developerTools.js";
+import { analyzeJWT, type JWTAnalysis } from "../../lib/developerTools.js";
 import type {
-  ActuatorInspectResult,
-  ActuatorMetricSnapshot,
-  CoverageInput,
-  CoverageResult,
-  EnvironmentCompareResult,
-  LogSearchResult,
-  ThreadDumpResult,
+  CryptoInput,
+  CryptoResult,
+  JWTVerificationResult,
+  MCPCallResult,
+  MCPInspectResult,
+  MCPPromptInfo,
+  MCPResourceInfo,
+  MCPToolInfo,
+  MCPTransport,
+  SafeAIBundleResult,
+  WebhookCatcherStatus,
+  WebhookEvent,
+  WebhookReplayResult,
+  WebhookVerifyHMACResult,
 } from "../../lib/types.js";
 import { workspaceStore } from "../../stores/workspace.js";
-import { subscribeWhenWorkspaceActive } from "../workspaceSubscriptions.js";
-import {
-  bridgeIssue,
-  componentStatus,
-  defaultMetricNames,
-  diagnosticsModes,
-  environmentMethods,
-  errorText,
-  formatEnvironmentDuration,
-  formatEpoch,
-  formatUnknown,
-  formatURLPerformanceDuration,
-  isSafeEnvironmentMethod,
-  jwtErrorText,
-  localizeSpringFallbacks,
-  parseHeaders,
-  parseKnownEndpoints,
-  parseList,
-  parseObservedCalls,
-  responseHeadersText,
-  resultIssue,
-  springAdvice,
-  urlPerformanceLimits,
-  urlPerformanceStatistics,
-  validateURLPerformanceOptions,
-  validateURLPerformanceTarget,
-  type DiagnosticsMode,
-  type DiagnosticsNotice,
-  type DiagnosticsWorkspaceMode,
-  type PendingOperation,
-  type URLPerformanceSummary,
-} from "../../features/diagnostics/model.js";
-import {
-  emptyToolResult,
-  toolPageHeader,
-} from "../tool.js";
-import { createWorkspaceActivityScope } from "../chrome/workspaceActivity.js";
-import {
-  defaultPerformanceOptions, performancePresets, validatePerformanceOptions,
-  type PerformanceOptions,
-} from "../../features/performance/model.js";
-import { runPerformanceTest, type PerformanceRunHandle } from "../../features/performance/runner.js";
-import {
-  performanceExportCSV, performanceExportJSON, performanceSummaryText,
-  type PerformanceRunRecord,
-} from "../../features/performance/analysis.js";
-import { performanceInsights, renderPerformanceHistory } from "./performance-insights.js";
-import {
-  performanceControls, performanceOptionLabels, performanceSampleControls,
-  type PerformanceSampleFilter, type PerformanceSampleOrder,
-} from "./performance-controls.js";
 import { copyText } from "../clipboard.js";
+import { noticeMarkup, type ToolNotice } from "../tool.js";
 
-type ThreadLogMode = "thread" | "logs";
+type DiagnosticsTab = "mcp" | "webhook" | "auth-lab";
+type MCPCatalogTab = "tools" | "resources" | "prompts";
+type AuthSubTab = "safe-ai" | "jwt" | "crypto";
 
-interface EnvironmentTarget {
+interface SchemaField {
   name: string;
-  baseUrl: string;
-}
-
-interface PerformanceSavedRun extends PerformanceRunRecord {
-  options: PerformanceOptions;
-  sampleCount: number;
-  timeoutMs: number;
-  status: "completed" | "canceled";
+  type: string;
+  description: string;
+  required: boolean;
+  enumValues?: string[];
+  defaultValue?: unknown;
 }
 
 interface DiagnosticsState {
-  mode: DiagnosticsWorkspaceMode;
-  busy: string;
-  notice: DiagnosticsNotice | null;
-  springBody: string;
-  springStatus: number;
-  springHeaders: string;
-  springAnalysis: SpringErrorAnalysis | null;
-  jwtInput: string;
-  jwtAnalysis: JWTAnalysis | null;
-  actuatorURL: string;
-  actuatorHeaders: string;
-  actuatorTimeout: number;
-  metricNames: string;
-  includeMappings: boolean;
-  runtimeResult: ActuatorInspectResult | null;
-  runtimeBaseline: ActuatorMetricSnapshot | undefined;
-  performanceURL: string;
-  performanceTimeout: number;
-  performanceSampleCount: number;
-  performanceResult: URLPerformanceSummary | null;
-  performanceCompletedSamples: number;
-  performanceCanceling: boolean;
-  performanceOptions: PerformanceOptions;
-  performanceProfile: string;
-  performanceWarmupCompleted: number;
-  performanceActiveRequests: number;
-  performancePhase: "warmup" | "running" | "stopping";
-  performanceElapsedMs: number;
-  performanceBaseline: URLPerformanceSummary | null;
-  performanceHistory: PerformanceSavedRun[];
-  performanceFilter: PerformanceSampleFilter;
-  performanceOrder: PerformanceSampleOrder;
-  performanceStartedAt: string;
-  environmentMethod: string;
-  environmentPath: string;
-  environmentBody: string;
-  environmentHeaders: string;
-  environmentTimeout: number;
-  environmentTargets: EnvironmentTarget[];
-  environmentIgnorePaths: string;
-  allowUnsafe: boolean;
-  environmentResult: EnvironmentCompareResult | null;
-  threadLogMode: ThreadLogMode;
-  threadDump: string;
-  threadResult: ThreadDumpResult | null;
-  logText: string;
-  traceQuery: string;
-  caseSensitive: boolean;
-  logResult: LogSearchResult | null;
-  knownEndpoints: string;
-  observedCalls: string;
-  coverageResult: CoverageResult | null;
+  tab: DiagnosticsTab;
+  notice: ToolNotice | null;
+
+  // --- 1. MCP Inspector ---
+  mcpTransport: MCPTransport;
+  mcpURL: string;
+  mcpHeadersText: string;
+  mcpCommand: string;
+  mcpArgsText: string;
+  mcpEnvText: string;
+  mcpTimeoutMs: number;
+  mcpBusy: boolean;
+  mcpInspect: MCPInspectResult | null;
+  mcpCatalogTab: MCPCatalogTab;
+  mcpSelectedName: string;
+  mcpArgMode: "form" | "json";
+  mcpFormValues: Record<string, string>;
+  mcpRawArgs: string;
+  mcpCallBusy: boolean;
+  mcpCallResult: MCPCallResult | null;
+  mcpShowWire: boolean;
+
+  // --- 2. Webhook Catcher & Replay ---
+  whPort: string;
+  whBusy: boolean;
+  whStatus: WebhookCatcherStatus;
+  whSelectedId: string;
+  whEditBody: string;
+  whHmacSecret: string;
+  whHmacSignature: string;
+  whHmacAlgo: "sha256" | "sha512" | "sha1";
+  whHmacEncoding: "hex" | "base64";
+  whHmacResult: WebhookVerifyHMACResult | null;
+  whReplayUrl: string;
+  whReplayBusy: boolean;
+  whReplayResult: WebhookReplayResult | null;
+
+  // --- 3. Auth / Crypto Lab + Safe AI Bundle ---
+  authSubTab: AuthSubTab;
+  // Safe AI
+  safeTitle: string;
+  safeRawText: string;
+  safeMaskTokens: boolean;
+  safeMaskSecrets: boolean;
+  safeMaskPII: boolean;
+  safeMaskIPs: boolean;
+  safeIncludePrompt: boolean;
+  safeResult: SafeAIBundleResult | null;
+  // JWT
+  jwtToken: string;
+  jwtDecoded: JWTAnalysis | null;
+  jwtPEM: string;
+  jwtJWKSURL: string;
+  jwtIssuer: string;
+  jwtAudience: string;
+  jwtAllowRemoteJWKS: boolean;
+  jwtBusy: boolean;
+  jwtVerifyResult: JWTVerificationResult | null;
+  // Crypto & Dev Utils
+  cryptoOp: CryptoInput["operation"];
+  cryptoInput: string;
+  cryptoSecret: string;
+  cryptoEncoding: "hex" | "base64";
+  cryptoResult: CryptoResult | null;
+  devUUID: string;
+  devULID: string;
+  devEpochInput: string;
+  devCronInput: string;
 }
 
-interface ModeDefinition {
-  id: DiagnosticsMode;
-  label: string;
-  description: string;
-  icon: IconName;
-}
+const isTR = () => getLocale() === "tr";
 
-const modeIcons: Record<DiagnosticsWorkspaceMode, IconName> = {
-  spring: "warning",
-  jwt: "eye",
-  runtime: "activity",
-  performance: "automation",
-  environments: "refresh",
-  "thread-logs": "terminal",
-  coverage: "check",
-};
-
-function diagnosticsModeLabel(
-  mode: DiagnosticsWorkspaceMode,
-  translate: Translate = t,
-): string {
-  const keys = {
-    spring: "diagnostics.mode.spring",
-    jwt: "diagnostics.mode.jwt",
-    runtime: "diagnostics.mode.runtime",
-    performance: "diagnostics.mode.performance",
-    environments: "diagnostics.mode.environments",
-    "thread-logs": "diagnostics.mode.threadLogs",
-    coverage: "diagnostics.mode.coverage",
-  } as const;
-  return translate(keys[mode]);
-}
-
-function diagnosticsModeDescription(
-  mode: DiagnosticsWorkspaceMode,
-  translate: Translate = t,
-): string {
-  const keys = {
-    spring: "diagnostics.mode.springDescription",
-    jwt: "diagnostics.mode.jwtDescription",
-    runtime: "diagnostics.mode.runtimeDescription",
-    performance: "diagnostics.mode.performanceDescription",
-    environments: "diagnostics.mode.environmentsDescription",
-    "thread-logs": "diagnostics.mode.threadLogsDescription",
-    coverage: "diagnostics.mode.coverageDescription",
-  } as const;
-  return translate(keys[mode]);
-}
-
-function modeDefinitions(): readonly ModeDefinition[] {
-  return diagnosticsModes.map((id) => ({
-    id,
-    label: diagnosticsModeLabel(id),
-    description: diagnosticsModeDescription(id),
-    icon: modeIcons[id],
-  }));
-}
-
-function springCategoryLabel(
-  category: SpringErrorAnalysis["category"],
-  translate: Translate = t,
-): string {
-  const keys = {
-    "problem-detail": "diagnostics.spring.category.problemDetail",
-    validation: "diagnostics.spring.category.validation",
-    unauthorized: "diagnostics.spring.category.unauthorized",
-    forbidden: "diagnostics.spring.category.forbidden",
-    "not-found": "diagnostics.spring.category.notFound",
-    conflict: "diagnostics.spring.category.conflict",
-    "server-error": "diagnostics.spring.category.serverError",
-    "http-error": "diagnostics.spring.category.httpError",
-  } as const;
-  return translate(keys[category]);
-}
-
-function environmentChangeLabel(kind: string | undefined): string {
-  const keys = {
-    added: "diagnostics.environment.change.added",
-    removed: "diagnostics.environment.change.removed",
-    changed: "diagnostics.environment.change.changed",
-    type: "diagnostics.environment.change.type",
-  } as const;
-  return kind && kind in keys
-    ? t(keys[kind as keyof typeof keys])
-    : kind ?? t("diagnostics.environment.change.changed");
-}
-
-function button(
-  label: string,
-  action: string,
-  options: {
-    variant?: "primary" | "secondary" | "ghost";
-    icon?: IconName;
-    busy?: boolean;
-    disabled?: boolean;
-    title?: string;
-  } = {},
-): TrustedHTMLFragment {
-  const iconName = options.busy ? "spinner" : options.icon;
-  return html`
-    <button
-      type="button"
-      class="button button-${options.variant ?? "secondary"} button-md"
-      data-diagnostics-action="${action}"
-      aria-busy="${options.busy ? "true" : "false"}"
-      ${options.disabled ? "disabled" : ""}
-      ${options.title ? html`title="${options.title}"` : ""}
-    >
-      ${iconName ? icon(iconName, 14, options.busy ? "spin" : "") : ""}
-      ${label}
-    </button>
-  `;
-}
-
-function cardHeader(
-  title: string,
-  description: string,
-  actions: TrustedHTMLFragment = html``,
-): TrustedHTMLFragment {
-  return html`
-    <div class="tool-card-header">
-      <div>
-        <h2>${title}</h2>
-        <span>${description}</span>
-      </div>
-      ${actions}
-    </div>
-  `;
-}
-
-function diagnosticsNotice(
-  notice: DiagnosticsNotice | null,
-): TrustedHTMLFragment {
-  if (!notice) return html``;
-  const iconName =
-    notice.tone === "error"
-      ? "warning"
-      : notice.tone === "success"
-        ? "check"
-        : "activity";
-  return html`
-    <div
-      class="tool-notice tool-notice-row ${notice.tone}"
-      role="${notice.tone === "error" ? "alert" : "status"}"
-      aria-live="${notice.tone === "error" ? "assertive" : "polite"}"
-    >
-      ${icon(iconName, 14)}
-      <div class="tool-notice-content">
-        ${notice.title ? html`<strong>${notice.title}</strong>` : ""}
-        <span>${notice.text}</span>
-        ${notice.hint ? html`<small>${notice.hint}</small>` : ""}
-        ${notice.technical
-          ? html`
-              <details>
-                <summary>${t("common.technicalDetails")}</summary>
-                <code>${notice.technical}</code>
-              </details>
-            `
-          : ""}
-      </div>
-    </div>
-  `;
-}
-
-function emptyPanel(
-  iconName: IconName,
-  title: string,
-  description: string,
-): TrustedHTMLFragment {
-  return html`
-    <article class="tool-panel">
-      ${emptyToolResult(iconName, title, description)}
-    </article>
-  `;
-}
-
-function mainTabs(state: DiagnosticsState): TrustedHTMLFragment {
-  return html`
-    <div
-      class="tool-tabs diagnostics-main-tabs"
-      role="tablist"
-      aria-label="${t("diagnostics.toolsLabel")}"
-    >
-      ${modeDefinitions().map(
-        (mode) => html`
-          <button
-            type="button"
-            id="diagnostics-tab-${mode.id}"
-            class="${state.mode === mode.id ? "active" : ""}"
-            role="tab"
-            data-diagnostics-mode="${mode.id}"
-            aria-selected="${state.mode === mode.id
-              ? "true"
-              : "false"}"
-            aria-controls="diagnostics-panel-${mode.id}"
-            tabindex="${state.mode === mode.id ? 0 : -1}"
-          >
-            ${icon(mode.icon, 15)}
-            <span>${mode.label}</span>
-          </button>
-        `,
-      )}
-    </div>
-    ${modeDefinitions()
-      .filter((mode) => mode.id !== state.mode)
-      .map(
-        (mode) => html`
-          <div
-            id="diagnostics-panel-${mode.id}"
-            role="tabpanel"
-            aria-labelledby="diagnostics-tab-${mode.id}"
-            hidden
-          ></div>
-        `,
-      )}
-  `;
-}
-
-function modeGuidance(state: DiagnosticsState): TrustedHTMLFragment {
-  const mode = modeDefinitions().find((item) => item.id === state.mode);
-  if (!mode) return html``;
-  return html`
-    <p class="tool-mode-guidance">${mode.description}</p>
-  `;
-}
-
-function springResult(analysis: SpringErrorAnalysis): TrustedHTMLFragment {
-  const advice = springAdvice(analysis, t);
-  return html`
-    <div class="diagnostics-result-stack">
-      <article class="tool-panel diagnostics-panel-padded">
-        <div class="diagnostics-summary-row">
-          <span
-            class="diagnostics-status ${analysis.status >= 500 ? "danger" : ""}"
-          >
-            HTTP ${analysis.status || "—"}
-          </span>
-          <div>
-            <strong>${analysis.title}</strong>
-            <p>${analysis.detail}</p>
-          </div>
-        </div>
-        <dl class="diagnostics-facts">
-          <div>
-            <dt>${t("diagnostics.spring.category")}</dt>
-            <dd>${springCategoryLabel(analysis.category)}</dd>
-          </div>
-          <div>
-            <dt>${t("diagnostics.spring.format")}</dt>
-            <dd>
-              ${analysis.recognized
-                ? t("diagnostics.spring.recognized")
-                : t("diagnostics.spring.genericResponse")}
-            </dd>
-          </div>
-          <div>
-            <dt>${t("diagnostics.spring.traceRequestID")}</dt>
-            <dd>${analysis.traceId ?? t("diagnostics.spring.notFound")}</dd>
-          </div>
-          <div>
-            <dt>${t("diagnostics.spring.exception")}</dt>
-            <dd>
-              ${analysis.exception ??
-              t("diagnostics.spring.exceptionMissing")}
-            </dd>
-          </div>
-          <div>
-            <dt>${t("diagnostics.spring.instance")}</dt>
-            <dd>${analysis.instance ?? "—"}</dd>
-          </div>
-        </dl>
-      </article>
-
-      ${analysis.fieldErrors.length > 0
-        ? html`
-            <article class="tool-panel">
-              ${cardHeader(
-                t("diagnostics.spring.beanValidation"),
-                t("diagnostics.spring.fieldCount", {
-                  count: analysis.fieldErrors.length,
-                }),
-              )}
-              <div class="diagnostics-table-wrap">
-                <table class="diagnostics-table">
-                  <thead>
-                    <tr>
-                      <th scope="col">${t("diagnostics.spring.field")}</th>
-                      <th scope="col">${t("diagnostics.spring.message")}</th>
-                      <th scope="col">
-                        ${t("diagnostics.spring.rejectedValue")}
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    ${analysis.fieldErrors.map(
-                      (item) => html`
-                        <tr>
-                          <td><code>${item.field}</code></td>
-                          <td>${item.message}</td>
-                          <td>
-                            <code>${formatUnknown(item.rejectedValue)}</code>
-                          </td>
-                        </tr>
-                      `,
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            </article>
-          `
-        : ""}
-
-      <article class="tool-panel diagnostics-panel-padded">
-        <strong>${t("diagnostics.spring.checklist")}</strong>
-        <ul class="diagnostics-advice">
-          ${advice.map((suggestion) => html`<li>${suggestion}</li>`)}
-        </ul>
-      </article>
-    </div>
-  `;
-}
-
-function jwtResult(analysis: JWTAnalysis): TrustedHTMLFragment {
-  return html`
-    <div class="diagnostics-result-stack">
-      ${diagnosticsNotice({
-        tone: "info",
-        text: t("diagnostics.jwt.localWarning"),
-      })}
-      <article class="tool-panel diagnostics-panel-padded">
-        <div class="diagnostics-summary-row">
-          ${icon(analysis.active ? "check" : "warning", 22)}
-          <div>
-            <strong>
-              ${analysis.active
-                ? t("diagnostics.jwt.active")
-                : t("diagnostics.jwt.inactive")}
-            </strong>
-            <p>
-              ${analysis.expired
-                ? t("diagnostics.jwt.expired")
-                : analysis.signaturePresent
-                  ? t("diagnostics.jwt.signaturePresent")
-                  : t("diagnostics.jwt.signatureMissing")}
-            </p>
-          </div>
-        </div>
-        <dl class="diagnostics-facts">
-          <div>
-            <dt>${t("diagnostics.jwt.algorithm")}</dt>
-            <dd>${analysis.algorithm ?? "—"}</dd>
-          </div>
-          <div>
-            <dt>${t("diagnostics.jwt.subject")}</dt>
-            <dd>${analysis.subject ?? "—"}</dd>
-          </div>
-          <div>
-            <dt>${t("diagnostics.jwt.issuer")}</dt>
-            <dd>${analysis.issuer ?? "—"}</dd>
-          </div>
-          <div>
-            <dt>${t("diagnostics.jwt.audience")}</dt>
-            <dd>${analysis.audience.join(", ") || "—"}</dd>
-          </div>
-          <div>
-            <dt>${t("diagnostics.jwt.issuedAt")}</dt>
-            <dd>${formatEpoch(analysis.issuedAt, getLocale())}</dd>
-          </div>
-          <div>
-            <dt>${t("diagnostics.jwt.expires")}</dt>
-            <dd>${formatEpoch(analysis.expiresAt, getLocale())}</dd>
-          </div>
-          <div>
-            <dt>${t("diagnostics.jwt.notBefore")}</dt>
-            <dd>${formatEpoch(analysis.notBefore, getLocale())}</dd>
-          </div>
-        </dl>
-      </article>
-      <div class="diagnostics-two-column">
-        <article class="tool-panel diagnostics-panel-padded">
-          <strong>${t("diagnostics.jwt.roles")}</strong>
-          <div class="diagnostics-chip-list">
-            ${analysis.roles.length > 0
-              ? analysis.roles.map((role) => html`<code>${role}</code>`)
-              : html`<span>${t("diagnostics.jwt.noRoles")}</span>`}
-          </div>
-        </article>
-        <article class="tool-panel diagnostics-panel-padded">
-          <strong>${t("diagnostics.jwt.scopes")}</strong>
-          <div class="diagnostics-chip-list">
-            ${analysis.scopes.length > 0
-              ? analysis.scopes.map((scope) => html`<code>${scope}</code>`)
-              : html`<span>${t("diagnostics.jwt.noScopes")}</span>`}
-          </div>
-        </article>
-      </div>
-      <details class="tool-panel diagnostics-details">
-        <summary>${t("diagnostics.jwt.details")}</summary>
-        <pre>${JSON.stringify(
-          { header: analysis.header, payload: analysis.payload },
-          null,
-          2,
-        )}</pre>
-      </details>
-    </div>
-  `;
-}
-
-function runtimeResult(
-  result: ActuatorInspectResult,
-  baseline?: ActuatorMetricSnapshot,
-): TrustedHTMLFragment {
-  const snapshot = result.metrics;
-  const metrics = Object.entries(snapshot.metrics);
-  const deltas = result.deltas;
-  const components = Object.entries(result.health?.components ?? {});
-  const mappingContexts = Object.keys(
-    result.mappings?.contexts ??
-      (result.mappings?.data.contexts as Record<string, unknown> | undefined) ??
-      {},
-  );
-  const locale = getLocale();
-  return html`
-    <div class="diagnostics-result-stack">
-      <div class="diagnostics-runtime-cards">
-        <article class="tool-panel diagnostics-panel-padded">
-          <span class="tool-eyebrow">
-            ${t("diagnostics.runtime.healthEyebrow")}
-          </span>
-          <strong class="diagnostics-big-value">
-            ${result.health?.status ?? t("diagnostics.runtime.unknown")}
-          </strong>
-          <span>
-            ${t("diagnostics.runtime.components", {
-              count: components.length,
-            })}
-          </span>
-        </article>
-        <article class="tool-panel diagnostics-panel-padded">
-          <span class="tool-eyebrow">
-            ${t("diagnostics.runtime.metricsEyebrow")}
-          </span>
-          <strong class="diagnostics-big-value">${metrics.length}</strong>
-          <span>
-            ${snapshot.capturedAt
-              ? new Date(snapshot.capturedAt).toLocaleTimeString(locale)
-              : t("diagnostics.runtime.noSnapshotTime")}
-          </span>
-        </article>
-        <article class="tool-panel diagnostics-panel-padded">
-          <span class="tool-eyebrow">
-            ${t("diagnostics.runtime.baselineEyebrow")}
-          </span>
-          <strong class="diagnostics-big-value">
-            ${baseline
-              ? t("diagnostics.runtime.deltaCount", {
-                  count: deltas.length,
-                })
-              : t("diagnostics.runtime.none")}
-          </strong>
-          <span>
-            ${baseline
-              ? t("diagnostics.runtime.comparison")
-              : t("diagnostics.runtime.baselineHint")}
-          </span>
-        </article>
-        <article class="tool-panel diagnostics-panel-padded">
-          <span class="tool-eyebrow">
-            ${t("diagnostics.runtime.mappingsEyebrow")}
-          </span>
-          <strong class="diagnostics-big-value">
-            ${result.mappings
-              ? mappingContexts.length
-              : t("diagnostics.runtime.disabled")}
-          </strong>
-          <span>
-            ${result.mappings
-              ? t("diagnostics.runtime.applicationContext")
-              : t("diagnostics.runtime.notRequested")}
-          </span>
-        </article>
-      </div>
-
-      ${components.length > 0
-        ? html`
-            <article class="tool-panel">
-              ${cardHeader(
-                t("diagnostics.runtime.healthComponents"),
-                t("diagnostics.runtime.healthDescription"),
-              )}
-              <div class="diagnostics-table-wrap">
-                <table class="diagnostics-table">
-                  <thead>
-                    <tr>
-                      <th scope="col">
-                        ${t("diagnostics.runtime.component")}
-                      </th>
-                      <th scope="col">
-                        ${t("diagnostics.runtime.status")}
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    ${components.map(
-                      ([name, value]) => html`
-                        <tr>
-                          <td><code>${name}</code></td>
-                          <td>${componentStatus(value, t)}</td>
-                        </tr>
-                      `,
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            </article>
-          `
-        : ""}
-
-      ${metrics.length > 0
-        ? html`
-            <article class="tool-panel">
-              ${cardHeader(
-                t("diagnostics.runtime.metricSnapshot"),
-                t("diagnostics.runtime.metricDescription"),
-              )}
-              <div class="diagnostics-table-wrap">
-                <table class="diagnostics-table">
-                  <thead>
-                    <tr>
-                      <th scope="col">
-                        ${t("diagnostics.runtime.metric")}
-                      </th>
-                      <th scope="col">
-                        ${t("diagnostics.runtime.statistic")}
-                      </th>
-                      <th scope="col">
-                        ${t("diagnostics.runtime.value")}
-                      </th>
-                      <th scope="col">
-                        ${t("diagnostics.runtime.unit")}
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    ${metrics.flatMap(([name, sample]) => {
-                      const measurements = Object.entries(
-                        sample.measurements ?? {},
-                      );
-                      const rows =
-                        measurements.length > 0
-                          ? measurements
-                          : ([["—", Number.NaN]] as Array<[string, number]>);
-                      return rows.map(
-                        ([statistic, value]) => html`
-                          <tr>
-                            <td title="${sample.description ?? ""}">
-                              <code>${name}</code>
-                            </td>
-                            <td>${statistic}</td>
-                            <td>
-                              ${Number.isFinite(value)
-                                ? value.toLocaleString(locale, {
-                                    maximumFractionDigits: 3,
-                                  })
-                                : t("diagnostics.runtime.noMeasurement")}
-                            </td>
-                            <td>${sample.baseUnit ?? "—"}</td>
-                          </tr>
-                        `,
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            </article>
-          `
-        : ""}
-
-      ${deltas.length > 0
-        ? html`
-            <article class="tool-panel">
-              ${cardHeader(
-                t("diagnostics.runtime.baselineDifference"),
-                t("diagnostics.runtime.baselineDifferenceDescription"),
-              )}
-              <div class="diagnostics-table-wrap">
-                <table class="diagnostics-table">
-                  <thead>
-                    <tr>
-                      <th scope="col">
-                        ${t("diagnostics.runtime.metric")}
-                      </th>
-                      <th scope="col">
-                        ${t("diagnostics.runtime.before")}
-                      </th>
-                      <th scope="col">
-                        ${t("diagnostics.runtime.after")}
-                      </th>
-                      <th scope="col">
-                        ${t("diagnostics.runtime.delta")}
-                      </th>
-                      <th scope="col">%</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    ${deltas.map(
-                      (delta) => html`
-                        <tr>
-                          <td>
-                            <code>
-                              ${delta.metric} · ${delta.statistic}
-                            </code>
-                          </td>
-                          <td>
-                            ${delta.before?.toLocaleString(locale) ?? "—"}
-                          </td>
-                          <td>
-                            ${delta.after?.toLocaleString(locale) ?? "—"}
-                          </td>
-                          <td>
-                            ${delta.delta?.toLocaleString(locale) ?? "—"}
-                          </td>
-                          <td>
-                            ${delta.percentChange === undefined
-                              ? "—"
-                              : `${delta.percentChange.toLocaleString(locale, {
-                                  maximumFractionDigits: 1,
-                                })}%`}
-                          </td>
-                        </tr>
-                      `,
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            </article>
-          `
-        : ""}
-
-      ${snapshot.failures && Object.keys(snapshot.failures).length > 0
-        ? diagnosticsNotice({
-            tone: "info",
-            text: t("diagnostics.runtime.metricFailures", {
-              names: Object.keys(snapshot.failures).join(", "),
-            }),
-          })
-        : ""}
-    </div>
-  `;
-}
-
-function performanceResult(
-  result: URLPerformanceSummary,
-  state: DiagnosticsState,
-): TrustedHTMLFragment {
-  const locale = getLocale();
-  const statistics = urlPerformanceStatistics(result);
-  const samples = result.samples.filter((sample) =>
-    state.performanceFilter === "errors" ? !sample.success
-      : state.performanceFilter === "slow" ? sample.durationMs > state.performanceOptions.p95TargetMs : true,
-  );
-  if (state.performanceOrder !== "original") {
-    samples.sort((a, b) => state.performanceOrder === "slowest"
-      ? b.durationMs - a.durationMs : a.durationMs - b.durationMs);
+function parseKeyValueLines(raw: string, sep: ":" | "="): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const idx = trimmed.indexOf(sep);
+    if (idx <= 0) continue;
+    const k = trimmed.slice(0, idx).trim();
+    const v = trimmed.slice(idx + 1).trim();
+    if (k) out[k] = v;
   }
-  const formatNumber = (value: number, maximumFractionDigits = 2) =>
-    value.toLocaleString(locale, { maximumFractionDigits });
-  const sampleDetailLabel =
-    result.samples.length < result.completedSamples
-      ? t("diagnostics.performance.retainedSamples", {
-          shown: result.samples.length,
-          total: result.completedSamples,
-        })
-      : t("diagnostics.performance.durationScale");
-  const metricCards = [
-    {
-      label: t("diagnostics.performance.average"),
-      value: formatURLPerformanceDuration(result.averageMs, locale),
-      primary: true,
-    },
-    {
-      label: t("diagnostics.performance.p95"),
-      value: formatURLPerformanceDuration(statistics.p95Ms, locale),
-      primary: false,
-    },
-    {
-      label: t("diagnostics.performance.errorRate"),
-      value: `${formatNumber(statistics.errorRate)}%`,
-      primary: false,
-    },
-    {
-      label: t("diagnostics.performance.throughput"),
-      value: t("diagnostics.performance.requestsPerSecond", {
-        value: formatNumber(statistics.throughputPerSecond),
-      }),
-      primary: false,
-    },
-    {
-      label: t("diagnostics.performance.completedSamples"),
-      value: result.completedSamples.toLocaleString(locale),
-      primary: false,
-    },
-  ];
-  const percentiles = [
-    ["P50", statistics.medianMs],
-    ["P90", statistics.p90Ms],
-    ["P95", statistics.p95Ms],
-    ["P99", statistics.p99Ms],
-  ] as const;
-  const statusLabel = (status: string) => {
-    if (/^\d+$/.test(status)) return `HTTP ${status}`;
-    if (status === "network-error") {
-      return t("diagnostics.performance.networkError");
+  return out;
+}
+
+function splitCommandArgs(raw: string): string[] {
+  const args: string[] = [];
+  let current = "";
+  let quote: '"' | "'" | null = null;
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i];
+    if (quote) {
+      if (ch === quote) quote = null;
+      else current += ch;
+      continue;
     }
-    return t("diagnostics.performance.errorCode", { code: status });
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (/\s/.test(ch)) {
+      if (current) {
+        args.push(current);
+        current = "";
+      }
+    } else {
+      current += ch;
+    }
+  }
+  if (current) args.push(current);
+  return args;
+}
+
+function extractSchemaFields(schema?: Record<string, unknown>): SchemaField[] {
+  if (!schema || typeof schema !== "object") return [];
+  const props = schema.properties;
+  if (!props || typeof props !== "object") return [];
+  const requiredSet = new Set(
+    Array.isArray(schema.required)
+      ? schema.required.filter((x): x is string => typeof x === "string")
+      : [],
+  );
+  const fields: SchemaField[] = [];
+  for (const [name, rawDef] of Object.entries(props as Record<string, unknown>)) {
+    const def = (rawDef && typeof rawDef === "object"
+      ? rawDef
+      : {}) as Record<string, unknown>;
+    const rawType = Array.isArray(def.type)
+      ? String(def.type[0] ?? "string")
+      : String(def.type ?? "string");
+    const enumValues = Array.isArray(def.enum)
+      ? def.enum.map((v) => String(v))
+      : undefined;
+    fields.push({
+      name,
+      type: rawType,
+      description: typeof def.description === "string" ? def.description : "",
+      required: requiredSet.has(name),
+      enumValues,
+      defaultValue: def.default,
+    });
+  }
+  return fields;
+}
+
+function buildArgumentsFromForm(
+  fields: SchemaField[],
+  values: Record<string, string>,
+): Record<string, unknown> {
+  const args: Record<string, unknown> = {};
+  for (const field of fields) {
+    const raw = (values[field.name] ?? "").trim();
+    if (!raw && !field.required) continue;
+    if (field.type === "number" || field.type === "integer") {
+      const n = Number(raw);
+      args[field.name] = Number.isFinite(n) && raw !== "" ? n : raw;
+    } else if (field.type === "boolean") {
+      args[field.name] = raw === "true";
+    } else if (field.type === "object" || field.type === "array") {
+      try {
+        args[field.name] = JSON.parse(raw);
+      } catch {
+        args[field.name] = raw;
+      }
+    } else {
+      args[field.name] = values[field.name] ?? "";
+    }
+  }
+  return args;
+}
+
+function detectSignatureHeader(event?: WebhookEvent): string {
+  if (!event) return "";
+  const preferred = [
+    "stripe-signature",
+    "x-hub-signature-256",
+    "x-signature-256",
+    "x-webhook-signature",
+    "x-signature",
+    "x-hub-signature",
+  ];
+  const lowerMap = new Map<string, string>();
+  for (const [k, vals] of Object.entries(event.headers || {})) {
+    if (vals && vals[0]) lowerMap.set(k.toLowerCase(), vals[0]);
+  }
+  for (const name of preferred) {
+    const found = lowerMap.get(name);
+    if (found) return found;
+  }
+  return "";
+}
+
+function prettyJSON(value: unknown): string {
+  if (typeof value === "string") {
+    try {
+      return JSON.stringify(JSON.parse(value), null, 2);
+    } catch {
+      return value;
+    }
+  }
+  try {
+    return JSON.stringify(value, null, 2);
+  } catch {
+    return String(value ?? "");
+  }
+}
+
+function generateUUIDv4(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  const bytes = new Uint8Array(16);
+  for (let i = 0; i < 16; i += 1) bytes[i] = Math.floor(Math.random() * 256);
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+function generateULID(): string {
+  const alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+  let now = Date.now();
+  let timePart = "";
+  for (let i = 0; i < 10; i += 1) {
+    timePart = alphabet[now % 32] + timePart;
+    now = Math.floor(now / 32);
+  }
+  let randPart = "";
+  for (let i = 0; i < 16; i += 1) {
+    randPart += alphabet[Math.floor(Math.random() * 32)];
+  }
+  return timePart + randPart;
+}
+
+function describeEpoch(raw: string): { iso: string; local: string; seconds: string; millis: string; valid: boolean } {
+  const trimmed = raw.trim();
+  if (!trimmed) return { iso: "", local: "", seconds: "", millis: "", valid: false };
+  let ms: number;
+  if (/^-?\d+$/.test(trimmed)) {
+    const n = Number(trimmed);
+    ms = Math.abs(n) < 1e12 ? n * 1000 : n;
+  } else {
+    ms = Date.parse(trimmed);
+  }
+  if (!Number.isFinite(ms)) return { iso: "", local: "", seconds: "", millis: "", valid: false };
+  const date = new Date(ms);
+  return {
+    iso: date.toISOString(),
+    local: date.toLocaleString(isTR() ? "tr-TR" : "en-US"),
+    seconds: String(Math.floor(ms / 1000)),
+    millis: String(ms),
+    valid: true,
   };
-  const statusEntries = Object.entries(result.statusCounts).sort(
-    ([left], [right]) => {
-      const leftIsHTTP = /^\d+$/.test(left);
-      const rightIsHTTP = /^\d+$/.test(right);
-      if (leftIsHTTP && rightIsHTTP) return Number(left) - Number(right);
-      if (leftIsHTTP) return -1;
-      if (rightIsHTTP) return 1;
-      return left.localeCompare(right, locale);
-    },
-  );
-  const percentileScope = statistics.percentilesTruncated
-    ? t("diagnostics.performance.percentileScopeLimited", {
-        shown: statistics.percentileSampleCount,
-        total: result.completedSamples,
-      })
-    : t("diagnostics.performance.percentileScopeAll", {
-        count: statistics.percentileSampleCount,
-      });
-
-  return html`
-    <section
-      class="diagnostics-performance-result"
-      aria-labelledby="diagnostics-performance-result-title"
-    >
-      <header class="diagnostics-performance-result-header">
-        <div>
-          <h2 id="diagnostics-performance-result-title">
-            ${t("diagnostics.performance.aggregateTitle")}
-          </h2>
-          <p>${t("diagnostics.performance.resultDescription")}</p>
-          ${result.completedSamples < state.performanceSampleCount ? html`
-            <small>${t("performance.controls.partial", { completed: result.completedSamples, total: state.performanceSampleCount })}</small>
-          ` : null}
-        </div>
-      </header>
-
-      <div
-        class="diagnostics-runtime-cards diagnostics-performance-cards"
-        aria-label="${t("diagnostics.performance.metricsLabel")}"
-      >
-        ${metricCards.map(
-          (summary) => html`
-            <article class="${summary.primary ? "is-primary" : ""}">
-              <span class="tool-eyebrow">${summary.label}</span>
-              <strong class="diagnostics-big-value">
-                ${summary.value}
-              </strong>
-            </article>
-          `,
-        )}
-      </div>
-
-      ${performanceInsights(result, state.performanceOptions, state.performanceBaseline)}
-
-      <div class="diagnostics-performance-analysis-grid">
-        <section
-          class="diagnostics-performance-analysis-card"
-          aria-labelledby="diagnostics-performance-percentiles-title"
-        >
-          <header>
-            <div>
-              <h3 id="diagnostics-performance-percentiles-title">
-                ${t("diagnostics.performance.percentilesTitle")}
-              </h3>
-              <p>${percentileScope}</p>
-            </div>
-          </header>
-          <div class="diagnostics-performance-percentiles">
-            ${percentiles.map(([label, value]) => {
-              const ratio =
-                result.slowestMs > 0
-                  ? Math.max(3, Math.min(100, (value / result.slowestMs) * 100))
-                  : 100;
-              return html`
-                <div>
-                  <strong>${label}</strong>
-                  <span aria-hidden="true">
-                    <i style="width: ${ratio.toFixed(1)}%"></i>
-                  </span>
-                  <code>${formatURLPerformanceDuration(value, locale)}</code>
-                </div>
-              `;
-            })}
-          </div>
-        </section>
-
-        <section
-          class="diagnostics-performance-analysis-card"
-          aria-labelledby="diagnostics-performance-run-title"
-        >
-          <header>
-            <div>
-              <h3 id="diagnostics-performance-run-title">
-                ${t("diagnostics.performance.runSummaryTitle")}
-              </h3>
-              <p>${t("diagnostics.performance.runSummaryDescription")}</p>
-            </div>
-          </header>
-          <dl class="diagnostics-performance-facts">
-            <div>
-              <dt>${t("diagnostics.performance.successfulSamples")}</dt>
-              <dd>${result.successfulSamples.toLocaleString(locale)}</dd>
-            </div>
-            <div>
-              <dt>${t("diagnostics.performance.failedSamples")}</dt>
-              <dd>${result.failedSamples.toLocaleString(locale)}</dd>
-            </div>
-            <div>
-              <dt>${t("diagnostics.performance.standardDeviation")}</dt>
-              <dd>${formatURLPerformanceDuration(
-                statistics.standardDeviationMs,
-                locale,
-              )}</dd>
-            </div>
-            <div>
-              <dt>${t("diagnostics.performance.totalDuration")}</dt>
-              <dd>${formatURLPerformanceDuration(
-                result.elapsedTimeMs ?? result.totalDurationMs,
-                locale,
-              )}</dd>
-            </div>
-            <div>
-              <dt>${t("diagnostics.performance.averageDNS")}</dt>
-              <dd>${formatURLPerformanceDuration(
-                statistics.averageDNSMs,
-                locale,
-              )}</dd>
-            </div>
-            <div>
-              <dt>${t("diagnostics.performance.averageRequest")}</dt>
-              <dd>${formatURLPerformanceDuration(
-                statistics.averageRequestMs,
-                locale,
-              )}</dd>
-            </div>
-            <div>
-              <dt>${t("diagnostics.performance.redirectedSamples")}</dt>
-              <dd>${result.redirectedSamples.toLocaleString(locale)}</dd>
-            </div>
-            <div>
-              <dt>${t("diagnostics.performance.fallbackSamples")}</dt>
-              <dd>${result.fallbackSamples.toLocaleString(locale)}</dd>
-            </div>
-          </dl>
-          <div class="diagnostics-performance-statuses">
-            <strong>${t("diagnostics.performance.statusDistribution")}</strong>
-            <div>
-              ${statusEntries.map(
-                ([status, count]) => html`
-                  <span>
-                    ${statusLabel(status)}
-                    <strong>${count.toLocaleString(locale)}</strong>
-                  </span>
-                `,
-              )}
-            </div>
-          </div>
-        </section>
-      </div>
-
-      <section
-        class="diagnostics-performance-aggregate"
-        aria-labelledby="diagnostics-performance-aggregate-title"
-      >
-        <header>
-          <h3 id="diagnostics-performance-aggregate-title">
-            ${t("diagnostics.performance.aggregateReport")}
-          </h3>
-          <span>
-            ${t("diagnostics.performance.aggregateHint", {
-              scope: percentileScope,
-            })}
-          </span>
-        </header>
-        <div class="diagnostics-table-wrap">
-          <table class="diagnostics-table">
-            <thead>
-              <tr>
-                <th scope="col">${t("diagnostics.performance.label")}</th>
-                <th scope="col">
-                  ${t("diagnostics.performance.sampleCount")}
-                </th>
-                <th scope="col">${t("diagnostics.performance.average")}</th>
-                <th scope="col">${t("diagnostics.performance.median")}</th>
-                <th scope="col">P90</th>
-                <th scope="col">P95</th>
-                <th scope="col">P99</th>
-                <th scope="col">${t("diagnostics.performance.fastest")}</th>
-                <th scope="col">${t("diagnostics.performance.slowest")}</th>
-                <th scope="col">${t("diagnostics.performance.deviationShort")}</th>
-                <th scope="col">${t("diagnostics.performance.errorRate")}</th>
-                <th scope="col">${t("diagnostics.performance.throughput")}</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <th
-                  scope="row"
-                  data-label="${t("diagnostics.performance.label")}"
-                >${t("diagnostics.performance.totalLabel")}</th>
-                <td data-label="${t("diagnostics.performance.sampleCount")}">
-                  ${result.completedSamples.toLocaleString(locale)}
-                </td>
-                <td data-label="${t("diagnostics.performance.average")}">${formatURLPerformanceDuration(
-                  result.averageMs,
-                  locale,
-                )}</td>
-                <td data-label="${t("diagnostics.performance.median")}">${formatURLPerformanceDuration(
-                  statistics.medianMs,
-                  locale,
-                )}</td>
-                <td data-label="P90">${formatURLPerformanceDuration(
-                  statistics.p90Ms,
-                  locale,
-                )}</td>
-                <td data-label="P95">${formatURLPerformanceDuration(
-                  statistics.p95Ms,
-                  locale,
-                )}</td>
-                <td data-label="P99">${formatURLPerformanceDuration(
-                  statistics.p99Ms,
-                  locale,
-                )}</td>
-                <td data-label="${t("diagnostics.performance.fastest")}">${formatURLPerformanceDuration(
-                  result.fastestMs,
-                  locale,
-                )}</td>
-                <td data-label="${t("diagnostics.performance.slowest")}">${formatURLPerformanceDuration(
-                  result.slowestMs,
-                  locale,
-                )}</td>
-                <td data-label="${t("diagnostics.performance.deviationShort")}">${formatURLPerformanceDuration(
-                  statistics.standardDeviationMs,
-                  locale,
-                )}</td>
-                <td data-label="${t("diagnostics.performance.errorRate")}">
-                  ${formatNumber(statistics.errorRate)}%
-                </td>
-                <td data-label="${t("diagnostics.performance.throughput")}">
-                  ${t("diagnostics.performance.requestsPerSecond", {
-                    value: formatNumber(statistics.throughputPerSecond),
-                  })}
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      </section>
-
-      <section
-        class="diagnostics-performance-samples"
-        aria-labelledby="diagnostics-performance-samples-title"
-      >
-        <header>
-          <h3 id="diagnostics-performance-samples-title">
-            ${t("diagnostics.performance.sampleBreakdown")}
-          </h3>
-          <span>${sampleDetailLabel}</span>
-        </header>
-        ${performanceSampleControls(state.performanceFilter, state.performanceOrder)}
-        ${samples.length === 0 ? html`<p class="performance-no-samples">${t("performance.controls.noSamples")}</p>` : null}
-        <div class="diagnostics-table-wrap">
-          <table class="diagnostics-table">
-            <thead>
-              <tr>
-                <th scope="col">${t("diagnostics.performance.sample")}</th>
-                <th scope="col">${t("diagnostics.performance.status")}</th>
-                <th scope="col">${t("diagnostics.performance.duration")}</th>
-                <th scope="col">${t("diagnostics.performance.dns")}</th>
-                <th scope="col">${t("diagnostics.performance.requestTime")}</th>
-                <th scope="col">${t("diagnostics.performance.redirects")}</th>
-                <th scope="col">${t("diagnostics.performance.method")}</th>
-                <th scope="col">${t("diagnostics.performance.finalURL")}</th>
-              </tr>
-            </thead>
-            <tbody>
-              ${samples.map((sample) => {
-                const ratio =
-                  result.slowestMs > 0
-                    ? Math.max(
-                        4,
-                        Math.min(
-                          100,
-                          (sample.durationMs / result.slowestMs) * 100,
-                        ),
-                      )
-                    : 100;
-                const statusClass =
-                  sample.success
-                    ? "is-success"
-                    : sample.statusCode >= 400 && sample.statusCode < 500
-                      ? "is-warning"
-                      : "is-error";
-                return html`
-                  <tr>
-                    <td
-                      data-label="${t("diagnostics.performance.sample")}"
-                      data-performance-field="sample"
-                    >${sample.number.toLocaleString(locale)}</td>
-                    <td
-                      data-label="${t("diagnostics.performance.status")}"
-                      data-performance-field="status"
-                    >
-                      <span
-                        class="diagnostics-status ${statusClass}"
-                        title="${sample.error ?? ""}"
-                      >
-                        ${sample.statusCode > 0
-                          ? `HTTP ${sample.statusCode}`
-                          : statusLabel(
-                              sample.failureCategory ?? "network-error",
-                            )}
-                      </span>
-                    </td>
-                    <td
-                      data-label="${t("diagnostics.performance.duration")}"
-                      data-performance-field="duration"
-                    >
-                      <div class="diagnostics-performance-duration">
-                        <strong>
-                          ${formatURLPerformanceDuration(
-                            sample.durationMs,
-                            locale,
-                          )}
-                        </strong>
-                        <span aria-hidden="true">
-                          <i style="width: ${ratio.toFixed(1)}%"></i>
-                        </span>
-                      </div>
-                    </td>
-                    <td
-                      data-label="${t("diagnostics.performance.dns")}"
-                      data-performance-field="dns"
-                    >${formatURLPerformanceDuration(
-                      sample.dnsDurationMs,
-                      locale,
-                    )}</td>
-                    <td
-                      data-label="${t("diagnostics.performance.requestTime")}"
-                      data-performance-field="request"
-                    >${formatURLPerformanceDuration(
-                      sample.requestDurationMs,
-                      locale,
-                    )}</td>
-                    <td
-                      data-label="${t("diagnostics.performance.redirects")}"
-                      data-performance-field="redirects"
-                    >${sample.redirectCount.toLocaleString(locale)}</td>
-                    <td
-                      data-label="${t("diagnostics.performance.method")}"
-                      data-performance-field="method"
-                    >
-                      <code>
-                        ${sample.usedGetFallback
-                          ? t("diagnostics.performance.headToGet")
-                          : sample.method}
-                      </code>
-                    </td>
-                    <td
-                      data-label="${t("diagnostics.performance.finalURL")}"
-                      data-performance-field="url"
-                    >
-                      <code title="${sample.finalURL}">
-                        ${sample.finalURL}
-                      </code>
-                      ${sample.error
-                        ? html`
-                            <small class="diagnostics-performance-sample-error">
-                              ${sample.error}
-                            </small>
-                          `
-                        : ""}
-                    </td>
-                  </tr>
-                `;
-              })}
-            </tbody>
-          </table>
-        </div>
-      </section>
-    </section>
-  `;
 }
 
-function environmentResult(
-  result: EnvironmentCompareResult,
-): TrustedHTMLFragment {
-  const responses = result.responses ?? [];
-  const comparisons = result.comparisons ?? [];
-  return html`
-    <div class="diagnostics-result-stack">
-      <div class="diagnostics-runtime-cards">
-        ${responses.map(
-          (response, index) => html`
-            <article class="tool-panel diagnostics-panel-padded">
-              <span class="tool-eyebrow">
-                ${response.name ||
-                t("diagnostics.environment.shortLabel", {
-                  number: index + 1,
-                })}
-              </span>
-              <strong class="diagnostics-big-value">
-                ${response.error
-                  ? t("diagnostics.environment.error")
-                  : response.statusCode || "—"}
-              </strong>
-              <span>
-                ${formatEnvironmentDuration(response, getLocale())}
-              </span>
-              <small title="${response.url}">
-                ${response.url ||
-                t("diagnostics.environment.missingURL")}
-              </small>
-              ${response.truncated
-                ? html`<span>
-                    ${t("diagnostics.environment.bodyTruncated")}
-                  </span>`
-                : ""}
-              ${response.error
-                ? html`<span class="diagnostics-error-text">
-                    ${response.error}
-                  </span>`
-                : ""}
-            </article>
-          `,
-        )}
-      </div>
-
-      ${comparisons.length > 0
-        ? comparisons.map(
-            (comparison) => html`
-              <article class="tool-panel">
-                <div class="tool-card-header">
-                  <div>
-                    <strong>
-                      ${comparison.baseline ||
-                      t("diagnostics.environment.defaultBaseline")}
-                      →
-                      ${comparison.candidate ||
-                      t("diagnostics.environment.defaultCandidate")}
-                    </strong>
-                    <span>
-                      ${t("diagnostics.environment.summary", {
-                        status: comparison.statusMatch
-                          ? t("diagnostics.environment.same")
-                          : t("diagnostics.environment.different"),
-                        body: comparison.bodyEqual
-                          ? t("diagnostics.environment.same")
-                          : t("diagnostics.environment.different"),
-                      })}
-                    </span>
-                  </div>
-                  <span
-                    class="diagnostics-status ${!comparison.statusMatch ||
-                    !comparison.bodyEqual
-                      ? "danger"
-                      : ""}"
-                  >
-                    ${comparison.statusMatch && comparison.bodyEqual
-                      ? t("diagnostics.environment.matched")
-                      : t("diagnostics.environment.hasDifference")}
-                  </span>
-                </div>
-                ${comparison.error
-                  ? html`
-                      <div
-                        class="diagnostics-error-text diagnostics-error-block"
-                      >
-                        ${comparison.error}
-                      </div>
-                    `
-                  : html`
-                      <div class="diagnostics-comparison-body">
-                        <dl class="diagnostics-facts">
-                          <div>
-                            <dt>
-                              ${t("diagnostics.environment.status")}
-                            </dt>
-                            <dd>
-                              ${comparison.baselineStatus ?? "—"} →
-                              ${comparison.candidateStatus ?? "—"}
-                            </dd>
-                          </div>
-                          <div>
-                            <dt>
-                              ${t("diagnostics.environment.bodyMode")}
-                            </dt>
-                            <dd>${comparison.bodyMode ?? "—"}</dd>
-                          </div>
-                          <div>
-                            <dt>
-                              ${t(
-                                "diagnostics.environment.headerDifference",
-                              )}
-                            </dt>
-                            <dd>
-                              ${comparison.headerDifferences?.join(", ") ||
-                              t("diagnostics.environment.noDifference")}
-                              ${comparison.headerDifferencesTruncated
-                                ? t(
-                                    "diagnostics.environment.firstDifferences",
-                                  )
-                                : ""}
-                            </dd>
-                          </div>
-                          <div>
-                            <dt>
-                              ${t(
-                                "diagnostics.environment.jsonDifference",
-                              )}
-                            </dt>
-                            <dd>
-                              ${comparison.jsonDifferences?.length ?? 0}
-                              ${comparison.jsonDifferencesTruncated
-                                ? t(
-                                    "diagnostics.environment.resultsLimited",
-                                  )
-                                : ""}
-                            </dd>
-                          </div>
-                        </dl>
-                        ${(comparison.jsonDifferences?.length ?? 0) > 0
-                          ? html`
-                              <div class="diagnostics-table-wrap">
-                                <table class="diagnostics-table">
-                                  <thead>
-                                    <tr>
-                                      <th scope="col">
-                                        ${t(
-                                          "diagnostics.environment.path",
-                                        )}
-                                      </th>
-                                      <th scope="col">
-                                        ${t(
-                                          "diagnostics.environment.type",
-                                        )}
-                                      </th>
-                                      <th scope="col">
-                                        ${t(
-                                          "diagnostics.environment.baselineColumn",
-                                        )}
-                                      </th>
-                                      <th scope="col">
-                                        ${t(
-                                          "diagnostics.environment.environmentColumn",
-                                        )}
-                                      </th>
-                                    </tr>
-                                  </thead>
-                                  <tbody>
-                                    ${comparison.jsonDifferences?.map(
-                                      (difference) => html`
-                                        <tr>
-                                          <td>
-                                            <code>
-                                              ${difference.path ?? "$"}
-                                            </code>
-                                          </td>
-                                          <td>
-                                            ${environmentChangeLabel(
-                                              difference.kind,
-                                            )}
-                                          </td>
-                                          <td>
-                                            <code>
-                                              ${formatUnknown(
-                                                difference.baseline,
-                                              )}
-                                            </code>
-                                          </td>
-                                          <td>
-                                            <code>
-                                              ${formatUnknown(
-                                                difference.candidate,
-                                              )}
-                                            </code>
-                                          </td>
-                                        </tr>
-                                      `,
-                                    )}
-                                  </tbody>
-                                </table>
-                              </div>
-                            `
-                          : ""}
-                      </div>
-                    `}
-              </article>
-            `,
-          )
-        : emptyPanel(
-            "refresh",
-            t("diagnostics.environment.emptyTitle"),
-            t("diagnostics.environment.emptyDescription"),
-          )}
-
-      ${responses.map(
-        (response, index) => html`
-          <details class="tool-panel diagnostics-details">
-            <summary>
-              ${t("diagnostics.environment.responseBody", {
-                name:
-                  response.name ||
-                  t("diagnostics.environment.legend", {
-                    number: index + 1,
-                  }),
-              })}
-            </summary>
-            <pre>${response.body ||
-            response.error ||
-            t("diagnostics.environment.emptyBody")}</pre>
-          </details>
-        `,
-      )}
-    </div>
-  `;
+function explainCron(raw: string): string {
+  const parts = raw.trim().split(/\s+/);
+  if (parts.length !== 5) {
+    return t("backendLab.expected5FieldCron");
+  }
+  const [min, hour, dom, month, dow] = parts;
+  if (min === "*" && hour === "*" && dom === "*" && month === "*" && dow === "*") {
+    return t("backendLab.runsEveryMinute");
+  }
+  if (min.startsWith("*/") && hour === "*" && dom === "*" && month === "*" && dow === "*") {
+    const n = min.slice(2);
+    return t("backendLab.runsEveryMinutes", { n: n });
+  }
+  if (/^\d+$/.test(min) && hour.startsWith("*/") && dom === "*" && month === "*" && dow === "*") {
+    const h = hour.slice(2);
+    return t("backendLab.runsEveryHoursAt", { h: h, min: min.padStart(2, "0") });
+  }
+  if (/^\d+$/.test(min) && /^\d+$/.test(hour) && dom === "*" && month === "*" && dow === "*") {
+    return t("backendLab.runsDailyAt", { hour: hour.padStart(2, "0"), min: min.padStart(2, "0") });
+  }
+  if (/^\d+$/.test(min) && /^\d+$/.test(hour) && dom === "*" && month === "*" && dow === "1-5") {
+    return t("backendLab.runsWeekdaysMonFri", { hour: hour.padStart(2, "0"), min: min.padStart(2, "0") });
+  }
+  return t("backendLab.minuteHourDayMonth", { min: min, hour: hour, dom: dom, month: month, dow: dow });
 }
 
-function threadDumpResult(result: ThreadDumpResult): TrustedHTMLFragment {
-  const states = Object.entries(result.stateCounts ?? {}).sort(
-    ([left], [right]) => left.localeCompare(right),
-  );
-  return html`
-    <div class="diagnostics-result-stack">
-      ${result.deadlockDetected
-        ? diagnosticsNotice({
-            tone: "error",
-            text: t("diagnostics.thread.deadlockWarning"),
-          })
-        : ""}
-      <div class="diagnostics-runtime-cards">
-        <article class="tool-panel diagnostics-panel-padded">
-          <span class="tool-eyebrow">
-            ${t("diagnostics.thread.eyebrow")}
-          </span>
-          <strong class="diagnostics-big-value">
-            ${result.threadCount ?? 0}
-          </strong>
-          <span>
-            ${result.truncated
-              ? t("diagnostics.thread.limited")
-              : t("diagnostics.thread.complete")}
-          </span>
-        </article>
-        ${states.map(
-          ([threadState, count]) => html`
-            <article class="tool-panel diagnostics-panel-padded">
-              <span class="tool-eyebrow">${threadState}</span>
-              <strong class="diagnostics-big-value">${count}</strong>
-              <span>${t("diagnostics.thread.count")}</span>
-            </article>
-          `,
-        )}
-      </div>
-
-      ${(result.blockedThreads?.length ?? 0) > 0
-        ? html`
-            <article class="tool-panel">
-              ${cardHeader(
-                t("diagnostics.thread.blockedTitle"),
-                t("diagnostics.thread.findingCount", {
-                  count: result.blockedThreads?.length ?? 0,
-                }),
-              )}
-              <div class="diagnostics-table-wrap">
-                <table class="diagnostics-table">
-                  <thead>
-                    <tr>
-                      <th scope="col">
-                        ${t("diagnostics.thread.threadColumn")}
-                      </th>
-                      <th scope="col">
-                        ${t("diagnostics.thread.stateColumn")}
-                      </th>
-                      <th scope="col">
-                        ${t("diagnostics.thread.clue")}
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    ${result.blockedThreads?.map(
-                      (thread) => html`
-                        <tr>
-                          <td>
-                            <code>
-                              ${thread.name ||
-                              t("diagnostics.thread.unnamed")}
-                            </code>
-                          </td>
-                          <td>${thread.state || "UNKNOWN"}</td>
-                          <td>
-                            <code>
-                              ${thread.clues?.join(" · ") ||
-                              t("diagnostics.thread.noLockDetails")}
-                            </code>
-                          </td>
-                        </tr>
-                      `,
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            </article>
-          `
-        : ""}
-
-      ${(result.repeatedStacks?.length ?? 0) > 0
-        ? html`
-            <article class="tool-panel">
-              ${cardHeader(
-                t("diagnostics.thread.repeatedTitle"),
-                t("diagnostics.thread.repeatedDescription"),
-              )}
-              <div class="diagnostics-stack-groups">
-                ${result.repeatedStacks?.map(
-                  (stack) => html`
-                    <details>
-                      <summary>
-                        ${t("diagnostics.thread.group", {
-                          count: stack.count ?? 0,
-                          names:
-                            stack.threads?.slice(0, 3).join(", ") ||
-                            t("diagnostics.thread.unnamed"),
-                        })}
-                      </summary>
-                      <pre>${stack.frames?.join("\n") ||
-                      t("diagnostics.thread.noFrames")}</pre>
-                    </details>
-                  `,
-                )}
-              </div>
-            </article>
-          `
-        : ""}
-
-      ${(result.deadlockClues?.length ?? 0) > 0
-        ? html`
-            <details class="tool-panel diagnostics-details">
-              <summary>
-                ${t("diagnostics.thread.deadlockClues", {
-                  count: result.deadlockClues?.length ?? 0,
-                })}
-              </summary>
-              <pre>${result.deadlockClues?.join("\n") ?? ""}</pre>
-            </details>
-          `
-        : ""}
-    </div>
-  `;
+function captureActiveRequestText(): string {
+  const ws = workspaceStore.getState();
+  const active = ws.tabs.find((tab) => tab.id === ws.activeTabID);
+  if (!active) return "";
+  const lines: string[] = [
+    `${active.method} ${active.url}`,
+  ];
+  for (const h of active.headers) {
+    if (h.enabled && h.key.trim()) {
+      lines.push(`${h.key.trim()}: ${h.value}`);
+    }
+  }
+  if (active.body.trim()) {
+    lines.push("", "--- Request Body ---", active.body.trim());
+  }
+  if (active.response) {
+    lines.push(
+      "",
+      `--- Response: ${active.response.statusCode} ${active.response.status} (${active.response.durationMs} ms) ---`,
+    );
+    for (const [k, vals] of Object.entries(active.response.headers || {})) {
+      lines.push(`${k}: ${vals.join(", ")}`);
+    }
+    if (active.response.body) {
+      lines.push("", active.response.body.slice(0, 6000));
+    }
+  }
+  return lines.join("\n");
 }
 
-function logSearchResult(result: LogSearchResult): TrustedHTMLFragment {
-  const matches = result.matches ?? [];
-  return html`
-    <article class="tool-panel">
-      <div class="tool-card-header">
-        <div>
-          <strong>
-            ${t("diagnostics.log.matchCount", { count: matches.length })}
-          </strong>
-          <span>
-            ${t("diagnostics.log.scannedCount", {
-              count: result.scannedLines ?? 0,
-            })}
-          </span>
-        </div>
-        ${result.truncated
-          ? html`<span>${t("diagnostics.thread.limited")}</span>`
-          : ""}
-      </div>
-      ${matches.length > 0
-        ? html`
-            <div class="diagnostics-log-results">
-              ${matches.map(
-                (match) => html`
-                  <div>
-                    <span>${match.lineNumber ?? "—"}</span>
-                    <code>${match.line ?? ""}</code>
-                  </div>
-                `,
-              )}
+export function mountDiagnosticsLab(root: HTMLElement): Disposable {
+  const lifecycle = new Lifecycle();
+  let disposed = false;
+  let whPollTimer: number | undefined;
+
+  const state: DiagnosticsState = {
+    tab: "mcp",
+    notice: null,
+
+    mcpTransport: "http",
+    mcpURL: "http://127.0.0.1:8080/mcp",
+    mcpHeadersText: "",
+    mcpCommand: "",
+    mcpArgsText: "",
+    mcpEnvText: "",
+    mcpTimeoutMs: 15_000,
+    mcpBusy: false,
+    mcpInspect: null,
+    mcpCatalogTab: "tools",
+    mcpSelectedName: "",
+    mcpArgMode: "form",
+    mcpFormValues: {},
+    mcpRawArgs: "{}",
+    mcpCallBusy: false,
+    mcpCallResult: null,
+    mcpShowWire: false,
+
+    whPort: "0",
+    whBusy: false,
+    whStatus: { running: false, port: 0, totalCount: 0, events: [] },
+    whSelectedId: "",
+    whEditBody: "",
+    whHmacSecret: "whsec_validex_demo_secret",
+    whHmacSignature: "",
+    whHmacAlgo: "sha256",
+    whHmacEncoding: "hex",
+    whHmacResult: null,
+    whReplayUrl: "http://127.0.0.1:8080/webhooks",
+    whReplayBusy: false,
+    whReplayResult: null,
+
+    authSubTab: "safe-ai",
+    safeTitle: "",
+    safeRawText: "",
+    safeMaskTokens: true,
+    safeMaskSecrets: true,
+    safeMaskPII: true,
+    safeMaskIPs: true,
+    safeIncludePrompt: true,
+    safeResult: null,
+
+    jwtToken: "",
+    jwtDecoded: null,
+    jwtPEM: "",
+    jwtJWKSURL: "",
+    jwtIssuer: "",
+    jwtAudience: "",
+    jwtAllowRemoteJWKS: false,
+    jwtBusy: false,
+    jwtVerifyResult: null,
+
+    cryptoOp: "hmac-sha256",
+    cryptoInput: "",
+    cryptoSecret: "",
+    cryptoEncoding: "hex",
+    cryptoResult: null,
+    devUUID: generateUUIDv4(),
+    devULID: generateULID(),
+    devEpochInput: String(Math.floor(Date.now() / 1000)),
+    devCronInput: "*/15 * * * *",
+  };
+
+  const selectedWebhook = (): WebhookEvent | undefined =>
+    state.whStatus.events.find((e) => e.id === state.whSelectedId) ??
+    state.whStatus.events[0];
+
+  const selectWebhookEvent = (ev?: WebhookEvent) => {
+    if (!ev) {
+      state.whSelectedId = "";
+      state.whEditBody = "";
+      state.whHmacSignature = "";
+      state.whHmacResult = null;
+      return;
+    }
+    state.whSelectedId = ev.id;
+    state.whEditBody = ev.body;
+    state.whHmacSignature = detectSignatureHeader(ev);
+    state.whHmacResult = null;
+  };
+
+  const stopWebhookPolling = () => {
+    if (whPollTimer !== undefined) {
+      window.clearInterval(whPollTimer);
+      whPollTimer = undefined;
+    }
+  };
+
+  const startWebhookPolling = () => {
+    stopWebhookPolling();
+    whPollTimer = window.setInterval(async () => {
+      if (disposed || !state.whStatus.running) return;
+      try {
+        const prevCount = state.whStatus.totalCount;
+        const fresh = await backend.getWebhookCatcher();
+        if (disposed) return;
+        state.whStatus = fresh;
+        if (!fresh.running) stopWebhookPolling();
+        if (fresh.totalCount !== prevCount) {
+          if (!state.whSelectedId && fresh.events[0]) {
+            selectWebhookEvent(fresh.events[0]);
+          }
+          render();
+        }
+      } catch {
+        // Ignore transient poll errors.
+      }
+    }, 2000);
+  };
+
+  const syncWebhookStatus = async () => {
+    try {
+      const fresh = await backend.getWebhookCatcher();
+      if (disposed) return;
+      state.whStatus = fresh;
+      if (fresh.running) startWebhookPolling();
+      if (!state.whSelectedId && fresh.events[0]) {
+        selectWebhookEvent(fresh.events[0]);
+      }
+      render();
+    } catch {
+      // Ignore initial sync failure.
+    }
+  };
+
+  const selectedTool = (): MCPToolInfo | undefined =>
+    state.mcpInspect?.tools.find((item) => item.name === state.mcpSelectedName) ??
+    state.mcpInspect?.tools[0];
+
+  const selectedResource = (): MCPResourceInfo | undefined =>
+    state.mcpInspect?.resources.find((item) => item.uri === state.mcpSelectedName) ??
+    state.mcpInspect?.resources[0];
+
+  const selectedPrompt = (): MCPPromptInfo | undefined =>
+    state.mcpInspect?.prompts.find((item) => item.name === state.mcpSelectedName) ??
+    state.mcpInspect?.prompts[0];
+
+  const initMCPFormForSelection = () => {
+    state.mcpFormValues = {};
+    state.mcpCallResult = null;
+    if (state.mcpCatalogTab === "tools") {
+      const tool = selectedTool();
+      if (tool) {
+        state.mcpSelectedName = tool.name;
+        const fields = extractSchemaFields(tool.inputSchema);
+        const seed: Record<string, unknown> = {};
+        for (const f of fields) {
+          if (f.defaultValue !== undefined) {
+            state.mcpFormValues[f.name] = String(f.defaultValue);
+            seed[f.name] = f.defaultValue;
+          } else {
+            state.mcpFormValues[f.name] = "";
+          }
+        }
+        state.mcpRawArgs = JSON.stringify(seed, null, 2);
+      }
+    } else if (state.mcpCatalogTab === "resources") {
+      const res = selectedResource();
+      state.mcpSelectedName = res?.uri ?? "";
+    } else {
+      const pr = selectedPrompt();
+      state.mcpSelectedName = pr?.name ?? "";
+      if (pr?.arguments) {
+        for (const arg of pr.arguments) state.mcpFormValues[arg.name] = "";
+      }
+    }
+  };
+
+  // --- Render Helpers ---
+
+  const renderMCPTab = (): TrustedHTMLFragment => {
+    const inspect = state.mcpInspect;
+    const tools = inspect?.tools ?? [];
+    const resources = inspect?.resources ?? [];
+    const prompts = inspect?.prompts ?? [];
+
+    const activeTool = state.mcpCatalogTab === "tools" ? selectedTool() : undefined;
+    const activeResource = state.mcpCatalogTab === "resources" ? selectedResource() : undefined;
+    const activePrompt = state.mcpCatalogTab === "prompts" ? selectedPrompt() : undefined;
+    const toolFields = activeTool ? extractSchemaFields(activeTool.inputSchema) : [];
+
+    return html`
+      <section class="diag-panel" aria-label="MCP Inspector">
+        <div class="diag-card">
+          <div class="diag-card-row">
+            <div class="diag-segmented" role="group" aria-label="${t("backendLab.transport")}">
+              <button
+                type="button"
+                class="diag-seg-btn ${state.mcpTransport === "http" ? "active" : ""}"
+                data-diag-action="mcp-transport"
+                data-value="http"
+              >HTTP / SSE</button>
+              <button
+                type="button"
+                class="diag-seg-btn ${state.mcpTransport === "stdio" ? "active" : ""}"
+                data-diag-action="mcp-transport"
+                data-value="stdio"
+              >Stdio (Local)</button>
             </div>
-          `
-        : emptyToolResult(
-            "search",
-            t("diagnostics.log.noMatchTitle"),
-            t("diagnostics.log.noMatchDescription"),
-          )}
-    </article>
-  `;
-}
 
-function coverageResult(result: CoverageResult): TrustedHTMLFragment {
-  const percentage = result.coveragePercent ?? 0;
-  const progressValue = Math.max(0, Math.min(100, percentage));
-  const localizedPercentage = percentage.toLocaleString(getLocale(), {
-    maximumFractionDigits: 1,
-  });
-  return html`
-    <div class="diagnostics-result-stack">
-      <article
-        class="tool-panel diagnostics-coverage-summary diagnostics-panel-padded"
-      >
-        <div
-          class="diagnostics-coverage-ring"
-          style="--diagnostics-coverage: ${progressValue}%"
-          role="progressbar"
-          aria-valuemin="0"
-          aria-valuemax="100"
-          aria-valuenow="${progressValue}"
-          aria-label="${t("diagnostics.coverage.aria", {
-            percentage: localizedPercentage,
-          })}"
-        >
-          <span>${localizedPercentage}%</span>
-        </div>
-        <div>
-          <strong>
-            ${t("diagnostics.coverage.called", {
-              covered: result.covered ?? 0,
-              total: result.totalKnown ?? 0,
-            })}
-          </strong>
-          <p>${t("diagnostics.coverage.disclaimer")}</p>
-        </div>
-      </article>
-
-      <article class="tool-panel">
-        ${cardHeader(
-          t("diagnostics.coverage.endpoints"),
-          t("diagnostics.coverage.matchDescription"),
-        )}
-        <div class="diagnostics-table-wrap">
-          <table class="diagnostics-table">
-            <thead>
-              <tr>
-                <th scope="col">${t("diagnostics.coverage.method")}</th>
-                <th scope="col">${t("diagnostics.coverage.path")}</th>
-                <th scope="col">${t("diagnostics.coverage.hit")}</th>
-                <th scope="col">
-                  ${t("diagnostics.coverage.observedPath")}
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              ${(result.endpoints ?? []).map(
-                (endpoint) => html`
-                  <tr>
-                    <td><code>${endpoint.method ?? "—"}</code></td>
-                    <td><code>${endpoint.path ?? "/"}</code></td>
-                    <td>${endpoint.hitCount ?? 0}</td>
-                    <td>
-                      ${endpoint.observedPaths?.join(", ") ||
-                      t("diagnostics.coverage.notSeen")}${endpoint.observedPathsTruncated
-                        ? " …"
-                        : ""}
-                    </td>
-                  </tr>
-                `,
-              )}
-            </tbody>
-          </table>
-        </div>
-      </article>
-
-      ${(result.unknownObserved?.length ?? 0) > 0
-        ? html`
-            <article class="tool-panel">
-              ${cardHeader(
-                t("diagnostics.coverage.unknownCalls"),
-                t("diagnostics.coverage.routeCount", {
-                  count: result.unknownObserved?.length ?? 0,
-                }),
-              )}
-              <div
-                class="diagnostics-chip-list diagnostics-chip-list-padded"
-              >
-                ${result.unknownObserved?.map(
-                  (item) => html`
-                    <code>
-                      ${item.method} ${item.path} [${item.count ?? 0}]
-                    </code>
-                  `,
-                )}
-              </div>
-            </article>
-          `
-        : ""}
-    </div>
-  `;
-}
-
-function activeRequest() {
-  const workspace = workspaceStore.getState();
-  return workspace.tabs.find((tab) => tab.id === workspace.activeTabID);
-}
-
-function springPanel(state: DiagnosticsState): TrustedHTMLFragment {
-  const activeTab = activeRequest();
-  const activeResponse = activeTab?.response;
-  return html`
-    <div class="diagnostics-work-grid">
-      <article class="tool-editor-card diagnostics-spring-input">
-        ${cardHeader(
-          t("diagnostics.spring.responseTitle"),
-          activeResponse
-            ? t("diagnostics.spring.activeTab", {
-                name: activeTab?.name ?? "",
-                status: activeResponse.statusCode,
-              })
-            : t("diagnostics.spring.inputHint"),
-          button(t("diagnostics.spring.loadActive"), "load-active-response", {
-            variant: "ghost",
-            icon: "copy",
-            disabled: !activeResponse,
-          }),
-        )}
-        <div class="diagnostics-form-strip">
-          <label class="diagnostics-field">
-            ${t("diagnostics.spring.httpStatus")}
-            <input
-              type="number"
-              min="100"
-              max="599"
-              value="${state.springStatus}"
-              data-diagnostics-control="spring-status"
-            />
-          </label>
-          <label class="diagnostics-field diagnostics-field-grow">
-            ${t("diagnostics.spring.headersLabel")}
-            <textarea
-              rows="2"
-              placeholder="X-Trace-ID: 7f1…"
-              data-diagnostics-control="spring-headers"
-            >${state.springHeaders}</textarea>
-          </label>
-          ${button(t("diagnostics.spring.analyze"), "analyze-spring", {
-            variant: "primary",
-            icon: "warning",
-          })}
-        </div>
-        <textarea
-          class="tool-code-input"
-          data-diagnostics-control="spring-body"
-          placeholder="${'{\n  "type": "about:blank",\n  "title": "Bad Request",\n  "status": 400,\n  "detail": "Validation failed"\n}'}"
-          spellcheck="false"
-          aria-label="${t("diagnostics.spring.bodyLabel")}"
-        >${state.springBody}</textarea>
-      </article>
-      <div>
-        ${state.springAnalysis
-          ? springResult(state.springAnalysis)
-          : emptyPanel(
-              "warning",
-              t("diagnostics.spring.emptyTitle"),
-              t("diagnostics.spring.emptyDescription"),
-            )}
-      </div>
-    </div>
-  `;
-}
-
-function jwtPanel(state: DiagnosticsState): TrustedHTMLFragment {
-  return html`
-    <div class="diagnostics-work-grid">
-      <article class="tool-editor-card">
-        ${cardHeader(
-          t("diagnostics.jwt.inputTitle"),
-          t("diagnostics.jwt.inputHint"),
-        )}
-        <textarea
-          class="tool-code-input"
-          data-diagnostics-control="jwt-input"
-          placeholder="eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9…"
-          spellcheck="false"
-          aria-label="${t("diagnostics.jwt.tokenLabel")}"
-        >${state.jwtInput}</textarea>
-        <div class="tool-card-actions">
-          ${button(t("diagnostics.jwt.decode"), "analyze-jwt", {
-            variant: "primary",
-            icon: "eye",
-          })}
-        </div>
-      </article>
-      <div>
-        ${state.jwtAnalysis
-          ? jwtResult(state.jwtAnalysis)
-          : emptyPanel(
-              "eye",
-              t("diagnostics.jwt.emptyTitle"),
-              t("diagnostics.jwt.emptyDescription"),
-            )}
-      </div>
-    </div>
-  `;
-}
-
-function runtimePanel(state: DiagnosticsState): TrustedHTMLFragment {
-  const busy = Boolean(state.busy);
-  return html`
-    <div class="diagnostics-result-stack">
-      <article class="tool-panel diagnostics-panel-padded">
-        <div class="diagnostics-runtime-form">
-          <label class="diagnostics-field diagnostics-field-wide">
-            ${t("diagnostics.runtime.baseURL")}
-            <input
-              type="url"
-              value="${state.actuatorURL}"
-              data-diagnostics-control="actuator-url"
-              placeholder="http://localhost:8080/actuator"
-              autocomplete="url"
-              required
-            />
-          </label>
-          <label class="diagnostics-field">
-            ${t("diagnostics.field.timeoutMilliseconds")}
-            <input
-              type="number"
-              min="1"
-              max="30000"
-              value="${state.actuatorTimeout}"
-              data-diagnostics-control="actuator-timeout"
-            />
-          </label>
-          <label class="diagnostics-checkbox">
-            <input
-              type="checkbox"
-              data-diagnostics-control="include-mappings"
-              ${state.includeMappings ? "checked" : ""}
-            />
-            ${t("diagnostics.runtime.includeMappings")}
-          </label>
-          <label class="diagnostics-field">
-            ${t("diagnostics.runtime.headers")}
-            <textarea
-              rows="5"
-              data-diagnostics-control="actuator-headers"
-              placeholder="Authorization: Bearer …"
-            >${state.actuatorHeaders}</textarea>
-          </label>
-          <label class="diagnostics-field">
-            ${t("diagnostics.runtime.metricNames")}
-            <textarea
-              rows="5"
-              spellcheck="false"
-              data-diagnostics-control="metric-names"
-            >${state.metricNames}</textarea>
-          </label>
-        </div>
-        <div class="diagnostics-action-row">
-          ${button(
-            t("diagnostics.runtime.captureBaseline"),
-            "runtime-baseline",
-            {
-              icon: "activity",
-              busy: state.busy === "runtime-baseline",
-              disabled: busy,
-            },
-          )}
-          ${button(
-            state.runtimeBaseline
-              ? t("diagnostics.runtime.captureDelta")
-              : t("diagnostics.runtime.captureSnapshot"),
-            "runtime-snapshot",
-            {
-              variant: "primary",
-              icon: "play",
-              busy: state.busy === "runtime",
-              disabled: busy,
-            },
-          )}
-          ${state.runtimeBaseline
-            ? button(
-                t("diagnostics.runtime.clearBaseline"),
-                "clear-runtime-baseline",
-                { variant: "ghost" },
-              )
-            : ""}
-          <span>${t("diagnostics.runtime.readOnlyHint")}</span>
-        </div>
-      </article>
-      ${state.runtimeResult
-        ? runtimeResult(state.runtimeResult, state.runtimeBaseline)
-        : emptyPanel(
-            "activity",
-            t("diagnostics.runtime.emptyTitle"),
-            t("diagnostics.runtime.emptyDescription"),
-          )}
-    </div>
-  `;
-}
-
-function performancePanel(state: DiagnosticsState): TrustedHTMLFragment {
-  const running = state.busy === "performance";
-  const stopping = running && state.performanceCanceling;
-  return html`
-    <div class="diagnostics-result-stack diagnostics-performance-workspace">
-      <section
-        class="diagnostics-performance-console"
-        aria-labelledby="diagnostics-performance-target-title"
-        aria-busy="${running ? "true" : "false"}"
-      >
-        <header class="diagnostics-performance-console-header">
-          <div>
-            <h2 id="diagnostics-performance-target-title">
-              ${t("diagnostics.performance.targetTitle")}
-            </h2>
-            <p>${t("performance.controls.targetDescription")}</p>
-          </div>
-          <div
-            class="diagnostics-performance-method"
-            title="${t("diagnostics.performance.urlHelp")}"
-          >
-            ${icon("request", 15)}
-            <span>${t("diagnostics.performance.methodLabel")}</span>
-            <strong>${t("diagnostics.performance.methodValue")}</strong>
-          </div>
-        </header>
-
-        <div class="diagnostics-performance-url-row">
-          <label class="diagnostics-field diagnostics-performance-url-field">
-            <span>${t("diagnostics.performance.url")}</span>
-            <input
-              type="url"
-              value="${state.performanceURL}"
-              data-diagnostics-control="performance-url"
-              placeholder="https://api.example.test/health"
-              aria-describedby="diagnostics-performance-url-help"
-              autocomplete="url"
-              required
-              ${state.busy ? "disabled" : ""}
-            />
-            <small id="diagnostics-performance-url-help" class="sr-only">
-              ${t("diagnostics.performance.urlHelp")}
-            </small>
-            <button type="button" class="button button-ghost button-sm"
-              data-diagnostics-action="performance-from-request" ${running ? html`disabled` : null}
-            >${t("performance.controls.fromRequest")}</button>
-          </label>
-          <div class="diagnostics-performance-primary-action">
-            ${running
-              ? button(
-                  stopping
-                    ? t("diagnostics.performance.stopping")
-                    : t("diagnostics.performance.stop"),
-                  "performance-stop",
-                  {
-                    variant: "secondary",
-                    icon: "stop",
-                    disabled: stopping,
-                  },
-                )
-              : button(
-                  t("diagnostics.performance.run"),
-                  "performance-run",
-                  {
-                    variant: "primary",
-                    icon: "play",
-                    disabled: Boolean(state.busy),
-                  },
-                )}
-          </div>
-        </div>
-
-        <div class="diagnostics-performance-settings">
-          <div class="diagnostics-performance-settings-fields">
-            <label class="diagnostics-field">
-              <span>${t("diagnostics.performance.samples")}</span>
-              <span class="diagnostics-performance-unit-input">
-                <input
-                  type="number"
-                  min="${urlPerformanceLimits.minimumSamples}"
-                  max="${urlPerformanceLimits.maximumSamples}"
-                  step="1"
-                  value="${state.performanceSampleCount}"
-                  data-diagnostics-control="performance-samples"
-                  ${state.busy ? "disabled" : ""}
-                />
-                <span aria-hidden="true">
-                  ${t("diagnostics.performance.samplesUnit")}
-                </span>
-              </span>
-            </label>
-            <label class="diagnostics-field">
-              <span>${t("diagnostics.performance.timeout")}</span>
-              <span class="diagnostics-performance-unit-input">
-                <input
-                  type="number"
-                  min="${urlPerformanceLimits.minimumTimeoutMs}"
-                  step="1"
-                  value="${state.performanceTimeout}"
-                  data-diagnostics-control="performance-timeout"
-                  aria-describedby="diagnostics-performance-timeout-unit"
-                  ${state.busy ? "disabled" : ""}
-                />
-                <span aria-hidden="true">ms</span>
-                <span
-                  id="diagnostics-performance-timeout-unit"
-                  class="sr-only"
-                >
-                  ${t("diagnostics.performance.timeoutUnit")}
-                </span>
-              </span>
-            </label>
-          </div>
-          <p class="diagnostics-performance-safety">
-            ${icon("info", 14)}
-            <span>${t("performance.controls.limitHint")}</span>
-          </p>
-        </div>
-        ${performanceControls(state.performanceOptions, state.performanceProfile, state.performanceSampleCount, running)}
-        ${running
-          ? html`
-              <div
-                class="diagnostics-performance-progress"
-                aria-live="polite"
-              >
-                <div>
-                  <span data-performance-phase>${state.performancePhase === "warmup"
-                    ? t("performance.controls.warming", { completed: state.performanceWarmupCompleted, total: state.performanceOptions.warmupSamples })
-                    : t("diagnostics.performance.progress")}</span>
-                  <strong data-performance-progress-label>
-                    ${t("diagnostics.performance.progressValue", {
-                      completed: state.performanceCompletedSamples,
-                      total: state.performanceSampleCount,
-                    })}
-                  </strong>
-                </div>
-                <progress
-                  data-performance-progress
-                  value="${state.performanceCompletedSamples}"
-                  max="${state.performanceSampleCount}"
-                  aria-label="${t("diagnostics.performance.progress")}">
-                </progress>
-                <small data-performance-live>${t("performance.controls.live", {
-                  active: state.performanceActiveRequests,
-                  elapsed: (state.performanceElapsedMs / 1000).toFixed(1),
-                })}</small>
-              </div>
-            `
-          : ""}
-      </section>
-      <div data-performance-results>
-      ${state.performanceResult
-        ? performanceResult(state.performanceResult, state)
-        : html`
-            <section class="diagnostics-performance-empty">
-              ${emptyToolResult(
-                "activity",
-                t("diagnostics.performance.emptyTitle"),
-                t("diagnostics.performance.emptyDescription"),
-              )}
-            </section>
-          `}
-      </div>
-      ${renderPerformanceHistory(state.performanceHistory)}
-    </div>
-  `;
-}
-
-function environmentPanel(state: DiagnosticsState): TrustedHTMLFragment {
-  const unsafe = !isSafeEnvironmentMethod(state.environmentMethod);
-  return html`
-    <div class="diagnostics-result-stack">
-      <article class="tool-panel diagnostics-panel-padded">
-        <div class="diagnostics-request-line">
-          <label class="diagnostics-field">
-            ${t("diagnostics.environment.method")}
-            <select data-diagnostics-control="environment-method">
-              ${environmentMethods.map(
-                (method) => html`
-                  <option
-                    value="${method}"
-                    ${method === state.environmentMethod ? "selected" : ""}
-                  >
-                    ${method}
-                  </option>
-                `,
-              )}
-            </select>
-          </label>
-          <label class="diagnostics-field diagnostics-field-grow">
-            ${t("diagnostics.environment.relativePath")}
-            <input
-              value="${state.environmentPath}"
-              data-diagnostics-control="environment-path"
-              placeholder="/api/orders?limit=10"
-              required
-            />
-          </label>
-          <label class="diagnostics-field">
-            ${t("diagnostics.field.timeoutMilliseconds")}
-            <input
-              type="number"
-              min="1"
-              max="30000"
-              value="${state.environmentTimeout}"
-              data-diagnostics-control="environment-timeout"
-            />
-          </label>
-        </div>
-        <div class="diagnostics-target-grid">
-          ${state.environmentTargets.map(
-            (target, index) => html`
-              <fieldset>
-                <legend>
-                  ${t("diagnostics.environment.legend", {
-                    number: index + 1,
-                  })}
-                </legend>
-                <label class="diagnostics-field">
-                  ${t("diagnostics.environment.name")}
-                  <input
-                    value="${target.name}"
-                    autocomplete="off"
-                    data-diagnostics-control="environment-target"
-                    data-target-index="${index}"
-                    data-target-field="name"
-                  />
-                </label>
-                <label class="diagnostics-field">
-                  ${t("diagnostics.environment.baseURL")}
+            ${state.mcpTransport === "http"
+              ? html`
                   <input
                     type="url"
-                    value="${target.baseUrl}"
-                    autocomplete="url"
-                    data-diagnostics-control="environment-target"
-                    data-target-index="${index}"
-                    data-target-field="baseUrl"
-                    placeholder="https://test.example.com"
+                    class="diag-input diag-grow"
+                    data-diag-input="mcp-url"
+                    value="${state.mcpURL}"
+                    placeholder="http://127.0.0.1:8080/mcp"
+                    aria-label="MCP Server URL"
                   />
-                </label>
-              </fieldset>
-            `,
-          )}
-        </div>
-        <div class="diagnostics-two-column">
-          <label class="diagnostics-field">
-            ${t("diagnostics.runtime.headers")}
-            <textarea
-              rows="4"
-              data-diagnostics-control="environment-headers"
-              placeholder="Accept: application/json"
-            >${state.environmentHeaders}</textarea>
-          </label>
-          <label class="diagnostics-field">
-            ${t("diagnostics.environment.ignorePaths")}
-            <textarea
-              rows="4"
-              data-diagnostics-control="environment-ignore-paths"
-              placeholder="$.traceId"
-            >${state.environmentIgnorePaths}</textarea>
-          </label>
-        </div>
-        <label class="diagnostics-field">
-          ${t("diagnostics.environment.requestBody")}
-          <textarea
-            rows="6"
-            spellcheck="false"
-            data-diagnostics-control="environment-body"
-            placeholder="${isSafeEnvironmentMethod(state.environmentMethod)
-              ? t("diagnostics.environment.safeBodyHint")
-              : '{\n  "name": "example"\n}'}"
-          >${state.environmentBody}</textarea>
-        </label>
-        ${unsafe
-          ? html`
-              <div
-                class="tool-notice tool-notice-row info"
-                role="status"
-              >
-                ${icon("activity", 14)}
-                <label class="diagnostics-checkbox">
+                `
+              : html`
                   <input
-                    type="checkbox"
-                    data-diagnostics-control="allow-unsafe"
-                    ${state.allowUnsafe ? "checked" : ""}
+                    type="text"
+                    class="diag-input"
+                    style="flex: 0 1 170px; width: 170px;"
+                    data-diag-input="mcp-command"
+                    value="${state.mcpCommand}"
+                    placeholder="${t("backendLab.commandEGGo")}"
+                    aria-label="MCP Command"
                   />
-                  ${t("diagnostics.environment.unsafeConsent", {
-                    method: state.environmentMethod,
-                  })}
-                </label>
+                  <input
+                    type="text"
+                    class="diag-input diag-grow"
+                    data-diag-input="mcp-args"
+                    value="${state.mcpArgsText}"
+                    placeholder="${t("backendLab.argsEGRun")}"
+                    aria-label="MCP Arguments"
+                  />
+                `}
+
+            <button
+              type="button"
+              class="button primary"
+              data-diag-action="mcp-inspect"
+              ${state.mcpBusy ? "disabled" : ""}
+            >
+              ${icon(state.mcpBusy ? "spinner" : "play", 14)}
+              ${state.mcpBusy
+                ? t("backendLab.connecting")
+                : t("backendLab.connectInspect")}
+            </button>
+          </div>
+
+          <details class="diag-details">
+            <summary>${t("backendLab.advancedHeadersEnvTimeout")}</summary>
+            <div class="diag-grid-2" style="margin-top: 8px;">
+              ${state.mcpTransport === "http"
+                ? html`
+                    <label class="diag-field">
+                      <span>${t("backendLab.httpHeadersKeyValue")}</span>
+                      <textarea class="diag-textarea" rows="2" data-diag-input="mcp-headers" placeholder="Authorization: Bearer ...">${state.mcpHeadersText}</textarea>
+                    </label>
+                  `
+                : html`
+                    <label class="diag-field">
+                      <span>${t("backendLab.environmentVariablesKeyValue")}</span>
+                      <textarea class="diag-textarea" rows="2" data-diag-input="mcp-env" placeholder="API_KEY=...">${state.mcpEnvText}</textarea>
+                    </label>
+                  `}
+              <label class="diag-field">
+                <span>${t("backendLab.timeoutMs")}</span>
+                <input type="number" class="diag-input" min="1000" max="60000" data-diag-input="mcp-timeout" value="${state.mcpTimeoutMs}" />
+              </label>
+            </div>
+          </details>
+        </div>
+
+        ${inspect
+          ? html`
+              <div class="diag-status-strip ${inspect.ok ? "ok" : "err"}">
+                <div>
+                  <strong>${inspect.serverName || "MCP Server"} ${inspect.serverVersion ? `v${inspect.serverVersion}` : ""}</strong>
+                  ${inspect.protocolVersion ? html`<span class="diag-pill">MCP ${inspect.protocolVersion}</span>` : ""}
+                  ${inspect.sessionId ? html`<span class="diag-pill">Session: ${inspect.sessionId.slice(0, 12)}</span>` : ""}
+                  <span class="diag-pill">${inspect.durationMs} ms</span>
+                </div>
+                <button type="button" class="button secondary button-sm" data-diag-action="mcp-toggle-wire">
+                  ${icon("code", 13)} ${t("backendLab.jsonRpcWire")} (${inspect.transcript.length + (state.mcpCallResult?.transcript.length ?? 0)})
+                </button>
               </div>
             `
           : ""}
-        <div class="diagnostics-action-row">
-          ${button(
-            t("diagnostics.environment.compare"),
-            "compare-environments",
-            {
-              variant: "primary",
-              icon: "refresh",
-              busy: state.busy === "environments",
-              disabled:
-                Boolean(state.busy) || (unsafe && !state.allowUnsafe),
-            },
-          )}
-          <span>${t("diagnostics.environment.baselineHint")}</span>
-        </div>
-      </article>
-      ${state.environmentResult
-        ? environmentResult(state.environmentResult)
-        : emptyPanel(
-            "refresh",
-            t("diagnostics.environment.noResultTitle"),
-            t("diagnostics.environment.noResultDescription"),
-          )}
-    </div>
-  `;
-}
 
-function threadTabs(state: DiagnosticsState): TrustedHTMLFragment {
-  const tabs: readonly {
-    id: ThreadLogMode;
-    label: string;
-    icon: IconName;
-  }[] = [
-    {
-      id: "thread",
-      label: t("diagnostics.thread.dumpTab"),
-      icon: "activity",
-    },
-    {
-      id: "logs",
-      label: t("diagnostics.thread.logTab"),
-      icon: "search",
-    },
-  ];
-  return html`
-    <div
-      class="tool-tabs diagnostics-subtabs"
-      role="tablist"
-      aria-label="${t("diagnostics.thread.toolsLabel")}"
-    >
-      ${tabs.map(
-        (tab) => html`
-          <button
-            type="button"
-            id="diagnostics-thread-logs-tab-${tab.id}"
-            class="${state.threadLogMode === tab.id ? "active" : ""}"
-            role="tab"
-            data-diagnostics-thread-mode="${tab.id}"
-            aria-selected="${state.threadLogMode === tab.id
-              ? "true"
-              : "false"}"
-            aria-controls="diagnostics-thread-logs-panel-${tab.id}"
-            tabindex="${state.threadLogMode === tab.id ? 0 : -1}"
-          >
-            ${icon(tab.icon, 15)}
-            <span>${tab.label}</span>
-          </button>
-        `,
-      )}
-    </div>
-    ${tabs
-      .filter((tab) => tab.id !== state.threadLogMode)
-      .map(
-        (tab) => html`
-          <div
-            id="diagnostics-thread-logs-panel-${tab.id}"
-            role="tabpanel"
-            aria-labelledby="diagnostics-thread-logs-tab-${tab.id}"
-            hidden
-          ></div>
-        `,
-      )}
-  `;
-}
-
-function threadAndLogsPanel(
-  state: DiagnosticsState,
-): TrustedHTMLFragment {
-  const activeResponse = activeRequest()?.response;
-  return html`
-    <div class="diagnostics-result-stack">
-      ${threadTabs(state)}
-      ${state.threadLogMode === "thread"
-        ? html`
-            <div
-              class="diagnostics-work-grid"
-              id="diagnostics-thread-logs-panel-thread"
-              role="tabpanel"
-              aria-labelledby="diagnostics-thread-logs-tab-thread"
-            >
-              <article class="tool-editor-card">
-                ${cardHeader(
-                  t("diagnostics.thread.dumpTitle"),
-                  t("diagnostics.thread.dumpHint"),
-                )}
-                <textarea
-                  class="tool-code-input"
-                  data-diagnostics-control="thread-dump"
-                  placeholder="${'"http-nio-8080-exec-1" #42\n   java.lang.Thread.State: BLOCKED\n        at com.example.OrderService.load(OrderService.java:42)'}"
-                  spellcheck="false"
-                  aria-label="${t("diagnostics.thread.dumpLabel")}"
-                >${state.threadDump}</textarea>
-                <div class="tool-card-actions">
-                  ${button(
-                    t("diagnostics.thread.analyze"),
-                    "analyze-threads",
-                    {
-                      variant: "primary",
-                      icon: "play",
-                      busy: state.busy === "thread",
-                      disabled: Boolean(state.busy),
-                    },
-                  )}
+        ${inspect?.ok
+          ? html`
+              <div class="diag-split">
+                <div class="diag-card diag-list-pane">
+                  <div class="diag-subtabs">
+                    <button type="button" class="diag-subtab ${state.mcpCatalogTab === "tools" ? "active" : ""}" data-diag-action="mcp-cat" data-value="tools">Tools (${tools.length})</button>
+                    <button type="button" class="diag-subtab ${state.mcpCatalogTab === "resources" ? "active" : ""}" data-diag-action="mcp-cat" data-value="resources">Resources (${resources.length})</button>
+                    <button type="button" class="diag-subtab ${state.mcpCatalogTab === "prompts" ? "active" : ""}" data-diag-action="mcp-cat" data-value="prompts">Prompts (${prompts.length})</button>
+                  </div>
+                  <div class="diag-list">
+                    ${state.mcpCatalogTab === "tools"
+                      ? tools.length === 0
+                        ? html`<div class="diag-empty">${t("backendLab.noToolsExposed")}</div>`
+                        : tools.map(
+                            (tool) => html`
+                              <button
+                                type="button"
+                                class="diag-list-item ${activeTool?.name === tool.name ? "active" : ""}"
+                                data-diag-action="mcp-select"
+                                data-value="${tool.name}"
+                              >
+                                <strong>${tool.name}</strong>
+                                ${tool.description ? html`<span>${tool.description}</span>` : ""}
+                              </button>
+                            `,
+                          )
+                      : state.mcpCatalogTab === "resources"
+                        ? resources.length === 0
+                          ? html`<div class="diag-empty">${t("backendLab.noResourcesExposed")}</div>`
+                          : resources.map(
+                              (res) => html`
+                                <button
+                                  type="button"
+                                  class="diag-list-item ${activeResource?.uri === res.uri ? "active" : ""}"
+                                  data-diag-action="mcp-select"
+                                  data-value="${res.uri}"
+                                >
+                                  <strong>${res.name || res.uri}</strong>
+                                  <span>${res.uri}</span>
+                                </button>
+                              `,
+                            )
+                        : prompts.length === 0
+                          ? html`<div class="diag-empty">${t("backendLab.noPromptsExposed")}</div>`
+                          : prompts.map(
+                              (pr) => html`
+                                <button
+                                  type="button"
+                                  class="diag-list-item ${activePrompt?.name === pr.name ? "active" : ""}"
+                                  data-diag-action="mcp-select"
+                                  data-value="${pr.name}"
+                                >
+                                  <strong>${pr.name}</strong>
+                                  ${pr.description ? html`<span>${pr.description}</span>` : ""}
+                                </button>
+                              `,
+                            )}
+                  </div>
                 </div>
-              </article>
-              <div>
-                ${state.threadResult
-                  ? threadDumpResult(state.threadResult)
-                  : emptyPanel(
-                      "activity",
-                      t("diagnostics.thread.emptyTitle"),
-                      t("diagnostics.thread.emptyDescription"),
-                    )}
-              </div>
-            </div>
-          `
-        : html`
-            <div
-              class="diagnostics-work-grid"
-              id="diagnostics-thread-logs-panel-logs"
-              role="tabpanel"
-              aria-labelledby="diagnostics-thread-logs-tab-logs"
-            >
-              <article class="tool-editor-card">
-                ${cardHeader(
-                  t("diagnostics.log.title"),
-                  t("diagnostics.log.description"),
-                )}
-                <textarea
-                  class="tool-code-input"
-                  data-diagnostics-control="log-text"
-                  placeholder="2026-07-27 INFO traceId=8f31c1a2d94b request completed"
-                  spellcheck="false"
-                  aria-label="${t("diagnostics.log.inputLabel")}"
-                >${state.logText}</textarea>
-                <div class="diagnostics-form-strip">
-                  <label
-                    class="diagnostics-field diagnostics-field-grow"
-                  >
-                    ${t("diagnostics.log.traceLabel")}
-                    <input
-                      value="${state.traceQuery}"
-                      data-diagnostics-control="trace-query"
-                      placeholder="8f31c1a2d94b"
-                    />
-                  </label>
-                  <label class="diagnostics-checkbox">
-                    <input
-                      type="checkbox"
-                      data-diagnostics-control="case-sensitive"
-                      ${state.caseSensitive ? "checked" : ""}
-                    />
-                    ${t("diagnostics.log.caseSensitive")}
-                  </label>
-                  ${button(
-                    t("diagnostics.log.activeResponseID"),
-                    "use-active-trace",
-                    {
-                      variant: "ghost",
-                      disabled: !activeResponse?.traceId,
-                      title: activeResponse?.traceId
-                        ? t("diagnostics.log.useActiveTitle")
-                        : t("diagnostics.log.noActiveTitle"),
-                    },
-                  )}
-                  ${button(t("diagnostics.log.search"), "search-logs", {
-                    variant: "primary",
-                    icon: "search",
-                    busy: state.busy === "logs",
-                    disabled: Boolean(state.busy),
-                  })}
+
+                <div class="diag-card diag-detail-pane">
+                  ${activeTool
+                    ? html`
+                        <div class="diag-detail-head">
+                          <div>
+                            <h3>${activeTool.name}</h3>
+                            ${activeTool.description ? html`<p>${activeTool.description}</p>` : ""}
+                          </div>
+                          <div class="diag-segmented">
+                            <button type="button" class="diag-seg-btn ${state.mcpArgMode === "form" ? "active" : ""}" data-diag-action="mcp-arg-mode" data-value="form">Form</button>
+                            <button type="button" class="diag-seg-btn ${state.mcpArgMode === "json" ? "active" : ""}" data-diag-action="mcp-arg-mode" data-value="json">JSON</button>
+                          </div>
+                        </div>
+
+                        ${state.mcpArgMode === "form"
+                          ? toolFields.length === 0
+                            ? html`<p class="diag-muted">${t("backendLab.thisToolTakesNo")}</p>`
+                            : html`
+                                <div class="diag-form-grid">
+                                  ${toolFields.map(
+                                    (f) => html`
+                                      <label class="diag-field">
+                                        <span>${f.name} ${f.required ? html`<em class="diag-req">*</em>` : ""} <small>(${f.type})</small></span>
+                                        ${f.enumValues
+                                          ? html`
+                                              <select class="diag-input" data-mcp-field="${f.name}">
+                                                <option value="">—</option>
+                                                ${f.enumValues.map(
+                                                  (opt) => html`<option value="${opt}" ${state.mcpFormValues[f.name] === opt ? "selected" : ""}>${opt}</option>`,
+                                                )}
+                                              </select>
+                                            `
+                                          : f.type === "boolean"
+                                            ? html`
+                                                <select class="diag-input" data-mcp-field="${f.name}">
+                                                  <option value="">—</option>
+                                                  <option value="true" ${state.mcpFormValues[f.name] === "true" ? "selected" : ""}>true</option>
+                                                  <option value="false" ${state.mcpFormValues[f.name] === "false" ? "selected" : ""}>false</option>
+                                                </select>
+                                              `
+                                            : html`
+                                                <input
+                                                  type="${f.type === "number" || f.type === "integer" ? "number" : "text"}"
+                                                  class="diag-input"
+                                                  data-mcp-field="${f.name}"
+                                                  value="${state.mcpFormValues[f.name] ?? ""}"
+                                                  placeholder="${f.description || f.type}"
+                                                />
+                                              `}
+                                      </label>
+                                    `,
+                                  )}
+                                </div>
+                              `
+                          : html`
+                              <label class="diag-field">
+                                <span>${t("backendLab.rawJsonArguments")}</span>
+                                <textarea class="diag-textarea diag-mono" rows="5" data-diag-input="mcp-raw-args">${state.mcpRawArgs}</textarea>
+                              </label>
+                            `}
+
+                        <div class="diag-actions-row">
+                          <button type="button" class="button primary" data-diag-action="mcp-call" ${state.mcpCallBusy ? "disabled" : ""}>
+                            ${icon(state.mcpCallBusy ? "spinner" : "play", 14)}
+                            ${state.mcpCallBusy ? t("backendLab.running") : "tools/call"}
+                          </button>
+                        </div>
+                      `
+                    : activeResource
+                      ? html`
+                          <div class="diag-detail-head">
+                            <div>
+                              <h3>${activeResource.name || activeResource.uri}</h3>
+                              <p class="diag-mono">${activeResource.uri} ${activeResource.mimeType ? `· ${activeResource.mimeType}` : ""}</p>
+                              ${activeResource.description ? html`<p>${activeResource.description}</p>` : ""}
+                            </div>
+                          </div>
+                          <div class="diag-actions-row">
+                            <button type="button" class="button primary" data-diag-action="mcp-call" ${state.mcpCallBusy ? "disabled" : ""}>
+                              ${icon("play", 14)} resources/read
+                            </button>
+                          </div>
+                        `
+                      : activePrompt
+                        ? html`
+                            <div class="diag-detail-head">
+                              <div>
+                                <h3>${activePrompt.name}</h3>
+                                ${activePrompt.description ? html`<p>${activePrompt.description}</p>` : ""}
+                              </div>
+                            </div>
+                            ${activePrompt.arguments?.length
+                              ? html`
+                                  <div class="diag-form-grid">
+                                    ${activePrompt.arguments.map(
+                                      (arg) => html`
+                                        <label class="diag-field">
+                                          <span>${arg.name} ${arg.required ? html`<em class="diag-req">*</em>` : ""}</span>
+                                          <input type="text" class="diag-input" data-mcp-field="${arg.name}" value="${state.mcpFormValues[arg.name] ?? ""}" placeholder="${arg.description || ""}" />
+                                        </label>
+                                      `,
+                                    )}
+                                  </div>
+                                `
+                              : ""}
+                            <div class="diag-actions-row">
+                              <button type="button" class="button primary" data-diag-action="mcp-call" ${state.mcpCallBusy ? "disabled" : ""}>
+                                ${icon("play", 14)} prompts/get
+                              </button>
+                            </div>
+                          `
+                        : html`<div class="diag-empty">${t("backendLab.selectAnItemFrom")}</div>`}
+
+                  ${state.mcpCallResult
+                    ? html`
+                        <div class="diag-result-box">
+                          <div class="diag-result-head">
+                            <span class="diag-badge ${state.mcpCallResult.ok && !state.mcpCallResult.isError ? "ok" : "err"}">
+                              ${state.mcpCallResult.ok && !state.mcpCallResult.isError ? "OK" : "ERROR"}
+                            </span>
+                            <span class="diag-pill">${state.mcpCallResult.durationMs} ms</span>
+                            <button type="button" class="button secondary button-sm" data-diag-action="copy-mcp-result">
+                              ${icon("copy", 13)} ${t("backendLab.copy")}
+                            </button>
+                          </div>
+                          <pre class="diag-code">${state.mcpCallResult.error || prettyJSON(state.mcpCallResult.result)}</pre>
+                        </div>
+                      `
+                    : ""}
                 </div>
-              </article>
-              <div>
-                ${state.logResult
-                  ? logSearchResult(state.logResult)
-                  : emptyPanel(
-                      "search",
-                      t("diagnostics.log.emptyTitle"),
-                      t("diagnostics.log.emptyDescription"),
-                    )}
               </div>
-            </div>
-          `}
-    </div>
-  `;
-}
-
-function coveragePanel(state: DiagnosticsState): TrustedHTMLFragment {
-  return html`
-    <div class="diagnostics-result-stack">
-      <div class="diagnostics-work-grid">
-        <article class="tool-editor-card">
-          ${cardHeader(
-            t("diagnostics.coverage.knownTitle"),
-            t("diagnostics.coverage.knownDescription"),
-          )}
-          <textarea
-            class="tool-code-input"
-            data-diagnostics-control="known-endpoints"
-            spellcheck="false"
-            aria-label="${t("diagnostics.coverage.knownLabel")}"
-          >${state.knownEndpoints}</textarea>
-        </article>
-        <article class="tool-editor-card">
-          ${cardHeader(
-            t("diagnostics.coverage.observedTitle"),
-            t("diagnostics.coverage.observedDescription"),
-          )}
-          <textarea
-            class="tool-code-input"
-            data-diagnostics-control="observed-calls"
-            spellcheck="false"
-            aria-label="${t("diagnostics.coverage.observedLabel")}"
-          >${state.observedCalls}</textarea>
-        </article>
-      </div>
-      <div class="diagnostics-action-row standalone">
-        ${button(
-          t("diagnostics.coverage.fromSession"),
-          "coverage-recorded",
-          {
-            icon: "activity",
-            busy: state.busy === "coverage-recorded",
-            disabled: Boolean(state.busy),
-          },
-        )}
-        ${button(
-          t("diagnostics.coverage.calculate"),
-          "coverage-calculate",
-          {
-            variant: "primary",
-            icon: "play",
-            busy: state.busy === "coverage",
-            disabled: Boolean(state.busy),
-          },
-        )}
-        <span>${t("diagnostics.coverage.templateHint")}</span>
-      </div>
-      ${state.coverageResult
-        ? coverageResult(state.coverageResult)
-        : emptyPanel(
-            "check",
-            t("diagnostics.coverage.emptyTitle"),
-            t("diagnostics.coverage.emptyDescription"),
-          )}
-    </div>
-  `;
-}
-
-function pageMarkup(
-  state: DiagnosticsState,
-  standalonePerformance: boolean,
-): TrustedHTMLFragment {
-  const titleID = standalonePerformance
-    ? "performance-title"
-    : "diagnostics-title";
-  return html`
-    <section
-      class="tool-page diagnostics-lab ${standalonePerformance
-        ? "performance-lab"
-        : ""}"
-      aria-labelledby="${titleID}"
-    >
-      ${toolPageHeader({
-        id: titleID,
-        eyebrow: standalonePerformance
-          ? t("diagnostics.performance.eyebrow")
-          : t("diagnostics.eyebrow"),
-        title: standalonePerformance
-          ? t("workspace.performance.label")
-          : t("diagnostics.title"),
-        description: standalonePerformance
-          ? t("performance.controls.workspace")
-          : t("diagnostics.description"),
-        meta: html`
-          <strong>
-            ${standalonePerformance
-              ? t("diagnostics.performance.benchmarkType")
-              : diagnosticsModeLabel(state.mode)}
-          </strong>
-          <span>
-            ${state.busy
-              ? t("diagnostics.status.busy")
-              : t("diagnostics.status.ready")}
-          </span>
-        `,
-      })}
-      ${standalonePerformance ? "" : mainTabs(state)}
-      ${standalonePerformance ? "" : modeGuidance(state)}
-      ${state.busy
-        ? html`
-            <div
-              class="tool-notice tool-notice-row info diagnostics-progress"
-              role="status"
-              aria-live="polite"
-            >
-              ${icon("spinner", 14, "spin")}
-              <div class="tool-notice-content">
-                <strong>${t("diagnostics.status.busy")}</strong>
-                <span>${t("diagnostics.status.busyDetail")}</span>
+            `
+          : html`
+              <div class="diag-card diag-onboarding">
+                <h3>${t("backendLab.zeroNpmModelContext")}</h3>
+                <p>${t("backendLab.connectToLocalStdio")}</p>
               </div>
-            </div>
-          `
-        : ""}
-      <div data-diagnostics-slot="notice">
-        ${diagnosticsNotice(state.notice)}
-      </div>
-      <div
-        id="diagnostics-panel-${state.mode}"
-        role="${standalonePerformance ? "group" : "tabpanel"}"
-        aria-labelledby="${standalonePerformance
-          ? titleID
-          : `diagnostics-tab-${state.mode}`}"
-        aria-busy="${state.busy ? "true" : "false"}"
-      >
-        ${state.mode === "spring"
-          ? springPanel(state)
-          : state.mode === "jwt"
-            ? jwtPanel(state)
-            : state.mode === "runtime"
-              ? runtimePanel(state)
-              : state.mode === "performance"
-                ? performancePanel(state)
-                : state.mode === "environments"
-                  ? environmentPanel(state)
-                  : state.mode === "thread-logs"
-                    ? threadAndLogsPanel(state)
-                    : coveragePanel(state)}
-      </div>
-    </section>
-  `;
-}
+            `}
 
-function asyncInputSignature(state: DiagnosticsState): string {
-  return JSON.stringify({
-    mode: state.mode,
-    actuatorURL: state.actuatorURL,
-    actuatorHeaders: state.actuatorHeaders,
-    actuatorTimeout: state.actuatorTimeout,
-    metricNames: state.metricNames,
-    includeMappings: state.includeMappings,
-    performanceURL: state.performanceURL,
-    performanceTimeout: state.performanceTimeout,
-    performanceSampleCount: state.performanceSampleCount,
-    performanceOptions: state.performanceOptions,
-    environmentMethod: state.environmentMethod,
-    environmentPath: state.environmentPath,
-    environmentBody: state.environmentBody,
-    environmentHeaders: state.environmentHeaders,
-    environmentTimeout: state.environmentTimeout,
-    environmentTargets: state.environmentTargets,
-    environmentIgnorePaths: state.environmentIgnorePaths,
-    allowUnsafe: state.allowUnsafe,
-    threadLogMode: state.threadLogMode,
-    threadDump: state.threadDump,
-    logText: state.logText,
-    traceQuery: state.traceQuery,
-    caseSensitive: state.caseSensitive,
-    knownEndpoints: state.knownEndpoints,
-    observedCalls: state.observedCalls,
-  });
-}
-
-/**
- * Mounts the dependency-free diagnostics workspace.
- *
- * Pending native calls are guarded by a sequence and input signature. Changing
- * a relevant input or disposing the controller invalidates the call so a late
- * backend response can never repopulate stale UI.
- */
-function mountDiagnosticsWorkspace(
-  root: HTMLElement,
-  initialMode: DiagnosticsWorkspaceMode,
-): Disposable {
-  const lifecycle = new Lifecycle();
-  const activityView = initialMode === "performance"
-    ? "performance"
-    : "diagnostics";
-  const activityScope = lifecycle.child(
-    createWorkspaceActivityScope(activityView),
-  );
-  const initialTab = activeRequest();
-  const initialResponse = initialTab?.response;
-  const state: DiagnosticsState = {
-    mode: initialMode,
-    busy: "",
-    notice: null,
-    springBody: initialResponse?.body ?? "",
-    springStatus: initialResponse?.statusCode ?? 400,
-    springHeaders: responseHeadersText(initialResponse),
-    springAnalysis: null,
-    jwtInput: "",
-    jwtAnalysis: null,
-    actuatorURL: "http://localhost:8080/actuator",
-    actuatorHeaders: "",
-    actuatorTimeout: 5_000,
-    metricNames: defaultMetricNames,
-    includeMappings: false,
-    runtimeResult: null,
-    runtimeBaseline: undefined,
-    performanceURL: "http://localhost:8080/actuator/health",
-    performanceTimeout: 5_000,
-    performanceSampleCount: 3,
-    performanceResult: null,
-    performanceCompletedSamples: 0,
-    performanceCanceling: false,
-    performanceOptions: { ...defaultPerformanceOptions },
-    performanceProfile: "custom",
-    performanceWarmupCompleted: 0,
-    performanceActiveRequests: 0,
-    performancePhase: "running",
-    performanceElapsedMs: 0,
-    performanceBaseline: null,
-    performanceHistory: [],
-    performanceFilter: "all",
-    performanceOrder: "original",
-    performanceStartedAt: "",
-    environmentMethod: "GET",
-    environmentPath: "/actuator/health",
-    environmentBody: "",
-    environmentHeaders: "Accept: application/json",
-    environmentTimeout: 8_000,
-    environmentTargets: [
-      {
-        name: t("diagnostics.environment.defaultName.local"),
-        baseUrl: "http://localhost:8080",
-      },
-      { name: t("diagnostics.environment.defaultName.test"), baseUrl: "" },
-      {
-        name: t("diagnostics.environment.defaultName.staging"),
-        baseUrl: "",
-      },
-    ],
-    environmentIgnorePaths: "$.traceId\n$.timestamp\n$.requestId",
-    allowUnsafe: false,
-    environmentResult: null,
-    threadLogMode: "thread",
-    threadDump: "",
-    threadResult: null,
-    logText: "",
-    traceQuery: "",
-    caseSensitive: false,
-    logResult: null,
-    knownEndpoints: "",
-    observedCalls: "",
-    coverageResult: null,
+        ${state.mcpShowWire && inspect
+          ? html`
+              <div class="diag-card">
+                <h4 style="margin: 0 0 8px;">${t("backendLab.rawJsonRpc2")}</h4>
+                ${[...inspect.transcript, ...(state.mcpCallResult?.transcript ?? [])].map(
+                  (entry) => html`
+                    <div class="diag-wire-row">
+                      <div class="diag-wire-meta">
+                        <strong>${entry.method}</strong>
+                        <span class="diag-pill">${entry.durationMs} ms</span>
+                        ${entry.error ? html`<span class="diag-badge err">${entry.error}</span>` : ""}
+                      </div>
+                      <pre class="diag-code">→ ${entry.request}\n← ${entry.response || "(empty)"}</pre>
+                    </div>
+                  `,
+                )}
+                ${inspect.stderr ? html`<pre class="diag-code">stderr:\n${inspect.stderr}</pre>` : ""}
+              </div>
+            `
+          : ""}
+      </section>
+    `;
   };
-  let defaultEnvironmentNames = state.environmentTargets.map(
-    (target) => target.name,
-  );
-  let disposed = false;
-  let operationSequence = 0;
-  const operationActivities = new Map<
-    number,
-    ReturnType<typeof activityScope.begin>
-  >();
-  let performanceRun: PerformanceRunHandle | undefined;
-  let performanceUpdateTimer: number | undefined;
-  let performanceConfirmationDialog: DialogHandle | undefined;
-  let pendingFocus:
-    | {
-        kind: "control" | "action" | "mode" | "thread-mode";
-        value: string;
-        selection?: {
-          start: number | null;
-          end: number | null;
-          direction: "forward" | "backward" | "none" | null;
-        };
-      }
-    | undefined;
+
+  const renderWebhookTab = (): TrustedHTMLFragment => {
+    const st = state.whStatus;
+    const active = selectedWebhook();
+
+    return html`
+      <section class="diag-panel" aria-label="Webhook Catcher & Replay">
+        <div class="diag-card">
+          <div class="diag-card-row">
+            <span class="diag-badge ${st.running ? "ok" : ""}">
+              ${st.running ? t("backendLab.listening") : t("backendLab.stopped")}
+            </span>
+            ${st.running && st.url
+              ? html`
+                  <code class="diag-url-chip">${st.url}</code>
+                  <button type="button" class="button secondary button-sm" data-diag-action="wh-copy-url">
+                    ${icon("copy", 13)} ${t("backendLab.copyUrl")}
+                  </button>
+                  <button type="button" class="button secondary button-sm" data-diag-action="wh-sample" data-value="stripe">
+                    ${icon("play", 13)} ${t("backendLab.sampleStripe")}
+                  </button>
+                  <button type="button" class="button secondary button-sm" data-diag-action="wh-sample" data-value="github">
+                    ${icon("play", 13)} ${t("backendLab.sampleGithub")}
+                  </button>
+                  <button type="button" class="button secondary button-sm" data-diag-action="wh-clear">
+                    ${icon("trash", 13)} ${t("backendLab.clear")}
+                  </button>
+                  <button type="button" class="button secondary" data-diag-action="wh-stop" ${state.whBusy ? "disabled" : ""}>
+                    ${icon("stop", 14)} ${t("backendLab.stop")}
+                  </button>
+                `
+              : html`
+                  <label class="diag-inline-field">
+                    <span>Port</span>
+                    <input type="number" class="diag-input" style="width: 96px;" min="0" max="65535" data-diag-input="wh-port" value="${state.whPort}" title="${t("backendLab.0AutomaticFreePort")}" />
+                  </label>
+                  <button type="button" class="button primary" data-diag-action="wh-start" ${state.whBusy ? "disabled" : ""}>
+                    ${icon("play", 14)} ${t("backendLab.startCatcher")}
+                  </button>
+                `}
+          </div>
+        </div>
+
+        <div class="diag-split">
+          <div class="diag-card diag-list-pane">
+            <div class="diag-pane-title">
+              <strong>${t("backendLab.capturedWebhooks")} (${st.totalCount})</strong>
+            </div>
+            <div class="diag-list">
+              ${st.events.length === 0
+                ? html`<div class="diag-empty">${t("backendLab.noWebhooksCapturedYet")}</div>`
+                : st.events.map(
+                    (ev) => html`
+                      <button
+                        type="button"
+                        class="diag-list-item ${active?.id === ev.id ? "active" : ""}"
+                        data-diag-action="wh-select"
+                        data-value="${ev.id}"
+                      >
+                        <div class="diag-item-line">
+                          <span class="diag-method">${ev.method}</span>
+                          <strong>${ev.path}</strong>
+                        </div>
+                        <span>${ev.sizeBytes} B · ${ev.receivedAt.slice(11, 19)} UTC</span>
+                      </button>
+                    `,
+                  )}
+            </div>
+          </div>
+
+          <div class="diag-card diag-detail-pane">
+            ${active
+              ? html`
+                  <div class="diag-detail-head">
+                    <div>
+                      <h3><span class="diag-method">${active.method}</span> ${active.path}${active.query ? `?${active.query}` : ""}</h3>
+                      <p class="diag-muted">${active.receivedAt} · ${active.sizeBytes} B · ${active.remoteAddr || "local"}</p>
+                    </div>
+                  </div>
+
+                  <details class="diag-details" open>
+                    <summary>${t("backendLab.headers")} (${Object.keys(active.headers || {}).length})</summary>
+                    <pre class="diag-code">${Object.entries(active.headers || {})
+                      .map(([k, v]) => `${k}: ${v.join(", ")}`)
+                      .join("\n")}</pre>
+                  </details>
+
+                  <label class="diag-field">
+                    <span>${t("backendLab.payloadEditableForReplay")}</span>
+                    <textarea class="diag-textarea diag-mono" rows="6" data-diag-input="wh-body">${state.whEditBody}</textarea>
+                  </label>
+
+                  <div class="diag-subcard">
+                    <h4>${t("backendLab.hmacSignatureVerificationStripe")}</h4>
+                    <div class="diag-grid-2">
+                      <label class="diag-field">
+                        <span>${t("backendLab.signatureHeaderValue")}</span>
+                        <input type="text" class="diag-input diag-mono" data-diag-input="wh-sig" value="${state.whHmacSignature}" placeholder="sha256=... or t=...,v1=..." />
+                      </label>
+                      <label class="diag-field">
+                        <span>${t("backendLab.sharedSecret")}</span>
+                        <input type="text" class="diag-input diag-mono" data-diag-input="wh-secret" value="${state.whHmacSecret}" placeholder="whsec_..." />
+                      </label>
+                    </div>
+                    <div class="diag-card-row" style="margin-top: 8px;">
+                      <select class="diag-input" style="width: 110px;" data-diag-input="wh-algo" aria-label="HMAC Algorithm">
+                        <option value="sha256" ${state.whHmacAlgo === "sha256" ? "selected" : ""}>SHA-256</option>
+                        <option value="sha512" ${state.whHmacAlgo === "sha512" ? "selected" : ""}>SHA-512</option>
+                        <option value="sha1" ${state.whHmacAlgo === "sha1" ? "selected" : ""}>SHA-1</option>
+                      </select>
+                      <select class="diag-input" style="width: 100px;" data-diag-input="wh-enc" aria-label="HMAC Encoding">
+                        <option value="hex" ${state.whHmacEncoding === "hex" ? "selected" : ""}>Hex</option>
+                        <option value="base64" ${state.whHmacEncoding === "base64" ? "selected" : ""}>Base64</option>
+                      </select>
+                      <button type="button" class="button secondary" data-diag-action="wh-verify">
+                        ${icon("check", 14)} ${t("backendLab.verifySignature")}
+                      </button>
+                      ${state.whHmacResult
+                        ? html`
+                            <span class="diag-badge ${state.whHmacResult.valid ? "ok" : "err"}">
+                              ${state.whHmacResult.valid
+                                ? t("backendLab.verified", { ok: state.whHmacResult.matchedFormat || "ok" })
+                                : t("backendLab.invalidSignature")}
+                            </span>
+                          `
+                        : ""}
+                    </div>
+                    ${state.whHmacResult?.expected
+                      ? html`<p class="diag-muted diag-mono" style="margin: 6px 0 0; word-break: break-all;">${t("backendLab.expected")}: ${state.whHmacResult.expected}</p>`
+                      : ""}
+                  </div>
+
+                  <div class="diag-subcard">
+                    <h4>${t("backendLab.replayToLocalBackend")}</h4>
+                    <div class="diag-card-row">
+                      <input type="url" class="diag-input diag-grow diag-mono" data-diag-input="wh-replay-url" value="${state.whReplayUrl}" placeholder="http://127.0.0.1:8080/webhooks/stripe" aria-label="Replay target URL" />
+                      <button type="button" class="button primary" data-diag-action="wh-replay" data-value="1" ${state.whReplayBusy ? "disabled" : ""}>
+                        ${icon("play", 14)} ${t("backendLab.replay1")}
+                      </button>
+                      <button type="button" class="button secondary" data-diag-action="wh-replay" data-value="2" ${state.whReplayBusy ? "disabled" : ""}>
+                        ${icon("refresh", 14)} ${t("backendLab.doubleDelivery2")}
+                      </button>
+                    </div>
+                    ${state.whReplayResult
+                      ? html`
+                          <div class="diag-replay-results">
+                            ${state.whReplayResult.count > 1
+                              ? html`
+                                  <span class="diag-badge ${state.whReplayResult.idempotentConsistent ? "ok" : "err"}">
+                                    ${state.whReplayResult.idempotentConsistent
+                                      ? t("backendLab.idempotencyBothDeliveriesReturned")
+                                      : t("backendLab.idempotencyWarningResponsesDiffered")}
+                                  </span>
+                                `
+                              : ""}
+                            ${state.whReplayResult.attempts.map(
+                              (a) => html`
+                                <div class="diag-attempt-row">
+                                  <strong>#${a.attempt}</strong>
+                                  <span class="diag-badge ${!a.error && a.statusCode < 400 ? "ok" : "err"}">
+                                    ${a.error ? t("backendLab.error") : `${a.statusCode}`}
+                                  </span>
+                                  <span class="diag-pill">${a.durationMs} ms</span>
+                                  <span class="diag-mono">${a.error || a.bodyPreview || a.status}</span>
+                                </div>
+                              `,
+                            )}
+                          </div>
+                        `
+                      : ""}
+                  </div>
+                `
+              : html`<div class="diag-empty">${t("backendLab.selectACapturedWebhook")}</div>`}
+          </div>
+        </div>
+      </section>
+    `;
+  };
+
+  const renderAuthLabTab = (): TrustedHTMLFragment => {
+    const epochInfo = describeEpoch(state.devEpochInput);
+    return html`
+      <section class="diag-panel" aria-label="Auth, Crypto & Safe AI Export">
+        <div class="diag-subtabs" style="margin-bottom: 10px;">
+          <button type="button" class="diag-subtab ${state.authSubTab === "safe-ai" ? "active" : ""}" data-diag-action="auth-sub" data-value="safe-ai">
+            ${t("backendLab.safeAiDebugExport")}
+          </button>
+          <button type="button" class="diag-subtab ${state.authSubTab === "jwt" ? "active" : ""}" data-diag-action="auth-sub" data-value="jwt">
+            JWT ${t("backendLab.decodeVerify")}
+          </button>
+          <button type="button" class="diag-subtab ${state.authSubTab === "crypto" ? "active" : ""}" data-diag-action="auth-sub" data-value="crypto">
+            ${t("backendLab.cryptoHashUuidCron")}
+          </button>
+        </div>
+
+        ${state.authSubTab === "safe-ai"
+          ? html`
+              <div class="diag-card">
+                <div class="diag-card-row" style="justify-content: space-between; margin-bottom: 8px;">
+                  <div>
+                    <strong>${t("backendLab.100LocalSecretRedaction")}</strong>
+                  </div>
+                  <button type="button" class="button secondary button-sm" data-diag-action="safe-from-request">
+                    ${icon("request", 13)} ${t("backendLab.loadActiveRequest")}
+                  </button>
+                </div>
+
+                <div class="diag-toggle-row">
+                  <label class="diag-check"><input type="checkbox" data-diag-check="safe-tokens" ${state.safeMaskTokens ? "checked" : ""} /> <span>Bearer / JWT / Cookie</span></label>
+                  <label class="diag-check"><input type="checkbox" data-diag-check="safe-secrets" ${state.safeMaskSecrets ? "checked" : ""} /> <span>API Key &amp; Secret</span></label>
+                  <label class="diag-check"><input type="checkbox" data-diag-check="safe-pii" ${state.safeMaskPII ? "checked" : ""} /> <span>${t("backendLab.emailCard")}</span></label>
+                  <label class="diag-check"><input type="checkbox" data-diag-check="safe-ips" ${state.safeMaskIPs ? "checked" : ""} /> <span>${t("backendLab.ipAddresses")}</span></label>
+                  <label class="diag-check"><input type="checkbox" data-diag-check="safe-prompt" ${state.safeIncludePrompt ? "checked" : ""} /> <span>${t("backendLab.includeAiPrompt")}</span></label>
+                </div>
+
+                <div class="diag-grid-2" style="margin-top: 8px;">
+                  <label class="diag-field">
+                    <span class="diag-field-head">${t("backendLab.rawLogHttpTrace")}</span>
+                    <textarea class="diag-textarea diag-mono" rows="11" data-diag-input="safe-raw" placeholder="POST https://api.example.com/v1/orders&#10;Authorization: Bearer eyJ...&#10;X-Api-Key: sk-...">${state.safeRawText}</textarea>
+                  </label>
+                  <div class="diag-field">
+                    <div class="diag-card-row diag-field-head" style="justify-content: space-between;">
+                      <span>${t("backendLab.redactedOutputMarkdown")}</span>
+                      ${state.safeResult
+                        ? html`
+                            <div class="diag-card-row">
+                              <span class="diag-badge ok">${t("backendLab.masked", { totalMasked: state.safeResult.totalMasked })}</span>
+                              <button type="button" class="button primary button-sm" data-diag-action="safe-copy">
+                                ${icon("copy", 13)} ${t("backendLab.copyForAi")}
+                              </button>
+                            </div>
+                          `
+                        : ""}
+                    </div>
+                    <pre class="diag-code diag-tall">${state.safeResult?.markdown || t("backendLab.redactedAiSafeMarkdown")}</pre>
+                  </div>
+                </div>
+
+                <div class="diag-actions-row">
+                  <button type="button" class="button primary" data-diag-action="safe-run">
+                    ${icon("check", 14)} ${t("backendLab.redactBuildBundle")}
+                  </button>
+                </div>
+              </div>
+            `
+          : state.authSubTab === "jwt"
+            ? html`
+                <div class="diag-card">
+                  <label class="diag-field">
+                    <span>JWT Token (${t("backendLab.decodedOfflineInstantly")})</span>
+                    <textarea class="diag-textarea diag-mono" rows="3" data-diag-input="jwt-token" placeholder="eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9...">${state.jwtToken}</textarea>
+                  </label>
+
+                  ${state.jwtDecoded
+                    ? html`
+                        <div class="diag-grid-2" style="margin-top: 10px;">
+                          <div>
+                            <div class="diag-muted" style="margin-bottom: 4px;">Header (${state.jwtDecoded.algorithm || "?"})</div>
+                            <pre class="diag-code">${prettyJSON(state.jwtDecoded.header)}</pre>
+                          </div>
+                          <div>
+                            <div class="diag-muted" style="margin-bottom: 4px;">Payload ${state.jwtDecoded.expired ? html`<span class="diag-badge err">${t("backendLab.expired")}</span>` : html`<span class="diag-badge ok">${t("backendLab.active")}</span>`}</div>
+                            <pre class="diag-code">${prettyJSON(state.jwtDecoded.payload)}</pre>
+                          </div>
+                        </div>
+                      `
+                    : ""}
+
+                  <details class="diag-details" style="margin-top: 10px;">
+                    <summary>${t("backendLab.signatureClaimsVerificationPem")}</summary>
+                    <div class="diag-grid-2" style="margin-top: 8px;">
+                      <label class="diag-field">
+                        <span>Public Key (PEM)</span>
+                        <textarea class="diag-textarea diag-mono" rows="3" data-diag-input="jwt-pem" placeholder="-----BEGIN PUBLIC KEY-----">${state.jwtPEM}</textarea>
+                      </label>
+                      <div style="display: grid; gap: 6px;">
+                        <label class="diag-field">
+                          <span>JWKS URL</span>
+                          <input type="url" class="diag-input diag-mono" data-diag-input="jwt-jwks" value="${state.jwtJWKSURL}" placeholder="http://127.0.0.1:8080/.well-known/jwks.json" />
+                        </label>
+                        <div class="diag-grid-2">
+                          <label class="diag-field">
+                            <span>Expected Issuer (iss)</span>
+                            <input type="text" class="diag-input" data-diag-input="jwt-iss" value="${state.jwtIssuer}" />
+                          </label>
+                          <label class="diag-field">
+                            <span>Expected Audience (aud)</span>
+                            <input type="text" class="diag-input" data-diag-input="jwt-aud" value="${state.jwtAudience}" />
+                          </label>
+                        </div>
+                        <label class="diag-check"><input type="checkbox" data-diag-check="jwt-remote" ${state.jwtAllowRemoteJWKS ? "checked" : ""} /> <span>${t("backendLab.allowRemoteHttpsJwks")}</span></label>
+                      </div>
+                    </div>
+                    <div class="diag-actions-row">
+                      <button type="button" class="button primary" data-diag-action="jwt-verify" ${state.jwtBusy ? "disabled" : ""}>
+                        ${icon("check", 14)} ${t("backendLab.verifySignature")}
+                      </button>
+                      ${state.jwtVerifyResult
+                        ? html`
+                            <span class="diag-badge ${state.jwtVerifyResult.signatureVerified && state.jwtVerifyResult.claimsMatched ? "ok" : "err"}">
+                              ${state.jwtVerifyResult.status}
+                            </span>
+                          `
+                        : ""}
+                    </div>
+                    ${state.jwtVerifyResult?.findings?.length
+                      ? html`<pre class="diag-code">${state.jwtVerifyResult.findings.join("\n")}</pre>`
+                      : ""}
+                  </details>
+                </div>
+              `
+            : html`
+                <div class="diag-grid-2">
+                  <div class="diag-card">
+                    <h4 style="margin: 0 0 8px;">${t("backendLab.offlineHashHmacBase64")}</h4>
+                    <div class="diag-card-row" style="margin-bottom: 8px;">
+                      <select class="diag-input diag-grow" data-diag-input="crypto-op" aria-label="Crypto Operation">
+                        <option value="hmac-sha256" ${state.cryptoOp === "hmac-sha256" ? "selected" : ""}>HMAC-SHA256</option>
+                        <option value="hmac-sha512" ${state.cryptoOp === "hmac-sha512" ? "selected" : ""}>HMAC-SHA512</option>
+                        <option value="sha256" ${state.cryptoOp === "sha256" ? "selected" : ""}>SHA-256</option>
+                        <option value="sha512" ${state.cryptoOp === "sha512" ? "selected" : ""}>SHA-512</option>
+                        <option value="base64-encode" ${state.cryptoOp === "base64-encode" ? "selected" : ""}>Base64 Encode</option>
+                        <option value="base64-decode" ${state.cryptoOp === "base64-decode" ? "selected" : ""}>Base64 Decode</option>
+                        <option value="base64url-encode" ${state.cryptoOp === "base64url-encode" ? "selected" : ""}>Base64URL Encode</option>
+                        <option value="base64url-decode" ${state.cryptoOp === "base64url-decode" ? "selected" : ""}>Base64URL Decode</option>
+                      </select>
+                      <select class="diag-input" style="width: 96px;" data-diag-input="crypto-enc" aria-label="Output Encoding">
+                        <option value="hex" ${state.cryptoEncoding === "hex" ? "selected" : ""}>Hex</option>
+                        <option value="base64" ${state.cryptoEncoding === "base64" ? "selected" : ""}>Base64</option>
+                      </select>
+                    </div>
+                    <label class="diag-field">
+                      <span>${t("backendLab.input")}</span>
+                      <textarea class="diag-textarea diag-mono" rows="4" data-diag-input="crypto-input" placeholder="${t("backendLab.textOrPayload")}">${state.cryptoInput}</textarea>
+                    </label>
+                    ${state.cryptoOp.startsWith("hmac-")
+                      ? html`
+                          <label class="diag-field" style="margin-top: 6px;">
+                            <span>Secret</span>
+                            <input type="text" class="diag-input diag-mono" data-diag-input="crypto-secret" value="${state.cryptoSecret}" />
+                          </label>
+                        `
+                      : ""}
+                    <div class="diag-actions-row">
+                      <button type="button" class="button primary" data-diag-action="crypto-run">${icon("play", 14)} ${t("backendLab.compute")}</button>
+                      ${state.cryptoResult?.ok
+                        ? html`<button type="button" class="button secondary button-sm" data-diag-action="crypto-copy">${icon("copy", 13)} ${t("backendLab.copy")}</button>`
+                        : ""}
+                    </div>
+                    ${state.cryptoResult
+                      ? html`<pre class="diag-code">${state.cryptoResult.ok ? state.cryptoResult.output : state.cryptoResult.error}</pre>`
+                      : ""}
+                  </div>
+
+                  <div class="diag-card" style="display: grid; gap: 12px; align-content: start;">
+                    <div>
+                      <h4 style="margin: 0 0 6px;">UUID v4 &amp; ULID</h4>
+                      <div class="diag-kv-line">
+                        <span>UUID v4</span>
+                        <code class="diag-mono">${state.devUUID}</code>
+                        <button type="button" class="button secondary button-sm" data-diag-action="copy-text" data-value="${state.devUUID}">${icon("copy", 12)}</button>
+                      </div>
+                      <div class="diag-kv-line" style="margin-top: 4px;">
+                        <span>ULID</span>
+                        <code class="diag-mono">${state.devULID}</code>
+                        <button type="button" class="button secondary button-sm" data-diag-action="copy-text" data-value="${state.devULID}">${icon("copy", 12)}</button>
+                      </div>
+                      <button type="button" class="button secondary button-sm" style="margin-top: 6px;" data-diag-action="regen-ids">
+                        ${icon("refresh", 12)} ${t("backendLab.regenerate")}
+                      </button>
+                    </div>
+
+                    <div>
+                      <h4 style="margin: 0 0 6px;">${t("backendLab.epochIso8601Timestamp")}</h4>
+                      <div class="diag-card-row">
+                        <input type="text" class="diag-input diag-grow diag-mono" data-diag-input="dev-epoch" value="${state.devEpochInput}" placeholder="1733300000 or 2026-12-04T08:00:00Z" />
+                        <button type="button" class="button secondary button-sm" data-diag-action="epoch-now">${t("backendLab.now")}</button>
+                      </div>
+                      ${epochInfo.valid
+                        ? html`
+                            <div class="diag-muted diag-mono" style="margin-top: 6px; font-size: 11px; line-height: 1.6;">
+                              ISO: ${epochInfo.iso}<br />
+                              ${t("backendLab.local")}: ${epochInfo.local}<br />
+                              s: ${epochInfo.seconds} · ms: ${epochInfo.millis}
+                            </div>
+                          `
+                        : html`<div class="diag-muted" style="margin-top: 4px;">${t("backendLab.invalidTimestamp")}</div>`}
+                    </div>
+
+                    <div>
+                      <h4 style="margin: 0 0 6px;">${t("backendLab.cronExpressionExplainer")}</h4>
+                      <input type="text" class="diag-input diag-mono" data-diag-input="dev-cron" value="${state.devCronInput}" placeholder="*/15 * * * *" />
+                      <p class="diag-muted" style="margin: 6px 0 0;">${explainCron(state.devCronInput)}</p>
+                    </div>
+                  </div>
+                </div>
+              `}
+      </section>
+    `;
+  };
 
   const render = () => {
     if (disposed) return;
-    const active =
-      document.activeElement instanceof HTMLElement &&
-      root.contains(document.activeElement)
-        ? document.activeElement
-        : undefined;
-    const focusKey = active?.dataset.diagnosticsControl
-      ? {
-          kind: "control" as const,
-          value: [
-            active.dataset.diagnosticsControl,
-            active.dataset.targetIndex,
-            active.dataset.targetField,
-          ]
-            .filter(Boolean)
-            .join(":"),
-        }
-      : active?.dataset.diagnosticsAction
-        ? {
-            kind: "action" as const,
-            value: active.dataset.diagnosticsAction,
-          }
-        : active?.dataset.diagnosticsMode
-          ? {
-              kind: "mode" as const,
-              value: active.dataset.diagnosticsMode,
-            }
-          : active?.dataset.diagnosticsThreadMode
-            ? {
-                kind: "thread-mode" as const,
-                value: active.dataset.diagnosticsThreadMode,
-              }
-            : undefined;
-    if (focusKey) {
-      pendingFocus = {
-        ...focusKey,
-        ...(active instanceof HTMLTextAreaElement ||
-        (active instanceof HTMLInputElement &&
-          ["text", "search", "url", "tel", "password", "email"].includes(
-            active.type,
-          ))
-          ? {
-              selection: {
-                start: active.selectionStart,
-                end: active.selectionEnd,
-                direction: active.selectionDirection,
-              },
-            }
-          : {}),
-      };
-    }
-
-    setHTML(root, pageMarkup(state, initialMode === "performance"));
-
-    const restore = focusKey ? pendingFocus : state.busy ? undefined : pendingFocus;
-    if (!restore) return;
-    const candidates = root.querySelectorAll<HTMLElement>(
-      [
-        "[data-diagnostics-control]",
-        "[data-diagnostics-action]",
-        "[data-diagnostics-mode]",
-        "[data-diagnostics-thread-mode]",
-      ].join(","),
-    );
-    const replacement = [...candidates].find((element) => {
-      if (restore.kind === "control") {
-        return (
-          [
-            element.dataset.diagnosticsControl,
-            element.dataset.targetIndex,
-            element.dataset.targetField,
-          ]
-            .filter(Boolean)
-            .join(":") === restore.value
-        );
-      }
-      if (restore.kind === "action") {
-        return element.dataset.diagnosticsAction === restore.value;
-      }
-      if (restore.kind === "mode") {
-        return element.dataset.diagnosticsMode === restore.value;
-      }
-      return element.dataset.diagnosticsThreadMode === restore.value;
-    });
-    if (!replacement || replacement.matches(":disabled")) return;
-    replacement.focus({ preventScroll: true });
-    if (
-      restore.selection &&
-      (replacement instanceof HTMLInputElement ||
-        replacement instanceof HTMLTextAreaElement)
-    ) {
-      replacement.setSelectionRange(
-        restore.selection.start,
-        restore.selection.end,
-        restore.selection.direction ?? undefined,
-      );
-    }
-    pendingFocus = undefined;
-  };
-
-  const cancelActivePerformanceOperation = () => {
-    performanceRun?.dispose();
-    performanceRun = undefined;
-    if (performanceUpdateTimer !== undefined) {
-      window.clearTimeout(performanceUpdateTimer);
-      performanceUpdateTimer = undefined;
-    }
-  };
-
-  const invalidatePendingOperation = (): boolean => {
-    operationSequence += 1;
-    for (const activity of operationActivities.values()) activity.dispose();
-    operationActivities.clear();
-    cancelActivePerformanceOperation();
-    state.performanceCanceling = false;
-    state.performanceActiveRequests = 0;
-    if (!state.busy) return false;
-    state.busy = "";
-    state.notice = { tone: "info", text: t("diagnostics.operation.stale") };
-    return true;
-  };
-
-  const startOperation = (name: string): PendingOperation => {
-    operationSequence += 1;
-    const operation = {
-      id: operationSequence,
-      inputSignature: asyncInputSignature(state),
-    };
-    state.busy = name;
-    operationActivities.set(
-      operation.id,
-      activityScope.begin(),
-    );
-    state.notice = null;
-    render();
-    return operation;
-  };
-
-  const isCurrentOperation = (operation: PendingOperation): boolean =>
-    !disposed &&
-    operation.id === operationSequence &&
-    operation.inputSignature === asyncInputSignature(state);
-
-  const finishOperation = (operation: PendingOperation) => {
-    operationActivities.get(operation.id)?.dispose();
-    operationActivities.delete(operation.id);
-    if (!isCurrentOperation(operation)) return;
-    state.busy = "";
-    render();
-  };
-
-  const showValidationError = (message: string) => {
-    state.notice = { tone: "error", text: message };
-    render();
-  };
-
-  const confirmLargePerformanceRun = async (
-    sampleCount: number,
-  ): Promise<boolean> => {
-    if (
-      sampleCount <= urlPerformanceLimits.largeRunConfirmationSamples
-    ) {
-      return true;
-    }
-    const trigger = root.querySelector<HTMLElement>(
-      '[data-diagnostics-action="performance-run"]',
-    ) ?? undefined;
-    performanceConfirmationDialog?.dispose();
-    const dialog = presentDialog(
+    setHTML(
+      root,
       html`
-        <div class="dialog-header performance-confirmation-header">
-          <span class="dialog-icon" aria-hidden="true">
-            ${icon("warning", 17)}
-          </span>
-          <div>
-            <h2>${t("diagnostics.performance.confirmLargeRun.title")}</h2>
-            <p id="performance-large-run-description">
-              ${t("diagnostics.performance.confirmLargeRun.description", {
-                count: sampleCount,
-              })}
-            </p>
+        <div class="tool-workspace diag-workbench" data-diagnostics-workspace>
+          <header class="diag-topbar">
+            <div class="diag-topbar-title">
+              <h1>${t("backendLab.backendLab")}</h1>
+              <p>${t("backendLab.mcpInspectorWebhookCatcher")}</p>
+            </div>
+            <nav class="diag-mode-tabs" role="tablist" aria-label="Diagnostics tools">
+              <button
+                type="button"
+                role="tab"
+                aria-selected="${state.tab === "mcp"}"
+                class="diag-mode-tab ${state.tab === "mcp" ? "active" : ""}"
+                data-diag-action="tab"
+                data-value="mcp"
+              >${icon("terminal", 14)} MCP Inspector</button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected="${state.tab === "webhook"}"
+                class="diag-mode-tab ${state.tab === "webhook" ? "active" : ""}"
+                data-diag-action="tab"
+                data-value="webhook"
+              >${icon("protocols", 14)} Webhook Catcher ${state.whStatus.running ? html`<span class="diag-dot"></span>` : ""}</button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected="${state.tab === "auth-lab"}"
+                class="diag-mode-tab ${state.tab === "auth-lab" ? "active" : ""}"
+                data-diag-action="tab"
+                data-value="auth-lab"
+              >${icon("activity", 14)} ${t("backendLab.safeAiAuthLab")}</button>
+            </nav>
+          </header>
+
+          ${noticeMarkup(state.notice)}
+
+          <div class="diag-body">
+            ${state.tab === "mcp"
+              ? renderMCPTab()
+              : state.tab === "webhook"
+                ? renderWebhookTab()
+                : renderAuthLabTab()}
           </div>
         </div>
-        <div class="performance-confirmation-note">
-          ${icon("info", 15)}
-          <span>${t("diagnostics.performance.confirmLargeRun.hint")}</span>
-        </div>
-        <div class="dialog-actions">
-          <button
-            type="button"
-            class="button button-secondary button-md"
-            data-dialog-close="cancel"
-            data-performance-confirm-cancel
-          >
-            ${t("sidebar.cancel")}
-          </button>
-          <button
-            type="button"
-            class="button button-primary button-md"
-            data-dialog-close="run"
-            data-performance-confirm-run
-          >
-            ${icon("play", 14)}
-            ${t("diagnostics.performance.confirmLargeRun.confirm", {
-              count: sampleCount,
-            })}
-          </button>
-        </div>
       `,
-      {
-        className: "performance-confirmation-dialog",
-        trigger,
-        initialFocus: "[data-performance-confirm-cancel]",
-        describedBy: "performance-large-run-description",
-      },
     );
-    performanceConfirmationDialog = dialog;
-    const choice = await dialog.closed;
-    if (performanceConfirmationDialog === dialog) {
-      performanceConfirmationDialog = undefined;
-    }
-    return !disposed && choice === "run";
   };
 
-  const updatePerformanceProgress = () => {
-    const progress = optionalElement<HTMLProgressElement>(
-      root,
-      "[data-performance-progress]",
-    );
-    if (progress) {
-      progress.value = state.performanceCompletedSamples;
-    }
-    const label = optionalElement<HTMLElement>(
-      root,
-      "[data-performance-progress-label]",
-    );
-    if (label) {
-      label.textContent = t("diagnostics.performance.progressValue", {
-        completed: state.performanceCompletedSamples,
-        total: state.performanceSampleCount,
-      });
-    }
-    const phase = optionalElement<HTMLElement>(root, "[data-performance-phase]");
-    if (phase) phase.textContent = state.performancePhase === "warmup"
-      ? t("performance.controls.warming", { completed: state.performanceWarmupCompleted, total: state.performanceOptions.warmupSamples })
-      : t("diagnostics.performance.progress");
-    const live = optionalElement<HTMLElement>(root, "[data-performance-live]");
-    if (live) live.textContent = t("performance.controls.live", {
-      active: state.performanceActiveRequests, elapsed: (state.performanceElapsedMs / 1000).toFixed(1),
-    });
-  };
+  // --- Event Handlers ---
 
-  const loadActiveResponse = () => {
-    const tab = activeRequest();
-    const response = tab?.response;
-    if (!response) {
-      showValidationError(t("diagnostics.spring.noActiveResponse"));
+  lifecycle.listen(root, "input", (event) => {
+    const target = event.target;
+    if (!(target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement)) {
       return;
     }
-    state.springBody = response.body;
-    state.springStatus = response.statusCode;
-    state.springHeaders = responseHeadersText(response);
-    state.springAnalysis = null;
-    state.notice = {
-      tone: "success",
-      text: t("diagnostics.spring.responseLoaded", {
-        name: tab?.name ?? t("diagnostics.spring.activeRequest"),
-      }),
-    };
-    render();
-  };
-
-  const runSpringAnalysis = () => {
-    if (!state.springBody.trim()) {
-      showValidationError(t("diagnostics.spring.bodyRequired"));
-      return;
-    }
-    try {
-      const headers = parseHeaders(state.springHeaders, t);
-      const normalizedHeaders = Object.fromEntries(
-        Object.entries(headers).map(([key, value]) => [key, [value]]),
-      );
-      state.springAnalysis = localizeSpringFallbacks(
-        analyzeSpringError(
-          state.springBody,
-          state.springStatus,
-          normalizedHeaders,
-        ),
-        state.springBody,
-        t,
-      );
-      state.notice = {
-        tone: "success",
-        text: t("diagnostics.spring.success"),
-      };
-    } catch (error) {
-      state.springAnalysis = null;
-      state.notice = { tone: "error", text: errorText(error) };
-    }
-    render();
-  };
-
-  const runJWTAnalysis = () => {
-    try {
-      state.jwtAnalysis = analyzeJWT(state.jwtInput);
-      state.notice = {
-        tone: "success",
-        text: t("diagnostics.jwt.success"),
-      };
-    } catch (error) {
-      state.jwtAnalysis = null;
-      state.notice = {
-        tone: "error",
-        text: jwtErrorText(error, t),
-      };
-    }
-    render();
-  };
-
-  const inspectRuntime = async (captureBaseline: boolean) => {
-    const baseUrl = state.actuatorURL.trim();
-    if (!baseUrl) {
-      showValidationError(t("diagnostics.runtime.baseURLRequired"));
-      return;
-    }
-    let headers: Record<string, string>;
-    const selectedMetrics = parseList(state.metricNames);
-    try {
-      headers = parseHeaders(state.actuatorHeaders, t);
-      if (selectedMetrics.length === 0) {
-        throw new Error(t("diagnostics.runtime.metricRequired"));
+    const mcpField = target.dataset.mcpField;
+    if (mcpField) {
+      state.mcpFormValues[mcpField] = target.value;
+      const tool = selectedTool();
+      if (tool) {
+        const fields = extractSchemaFields(tool.inputSchema);
+        state.mcpRawArgs = JSON.stringify(buildArgumentsFromForm(fields, state.mcpFormValues), null, 2);
       }
-    } catch (error) {
-      showValidationError(errorText(error));
       return;
     }
-    const operation = startOperation(
-      captureBaseline ? "runtime-baseline" : "runtime",
-    );
-    try {
-      const result = await backend.inspectActuator({
-        baseUrl,
-        headers,
-        timeoutMs: state.actuatorTimeout,
-        metricNames: selectedMetrics,
-        includeMappings: state.includeMappings,
-        ...(!captureBaseline && state.runtimeBaseline
-          ? { before: state.runtimeBaseline }
-          : {}),
-      });
-      if (!isCurrentOperation(operation)) return;
-      state.runtimeResult = result;
-      const failure = resultIssue(result, t);
-      if (failure) {
-        state.notice = failure;
-        return;
-      }
-      if (captureBaseline) {
-        const snapshot = result.metrics;
-        if (!snapshot) {
-          state.notice = {
-            tone: "error",
-            text: t("diagnostics.runtime.noBaselineSnapshot"),
-          };
-          return;
+
+    switch (target.dataset.diagInput) {
+      case "mcp-url": state.mcpURL = target.value; break;
+      case "mcp-headers": state.mcpHeadersText = target.value; break;
+      case "mcp-command": state.mcpCommand = target.value; break;
+      case "mcp-args": state.mcpArgsText = target.value; break;
+      case "mcp-env": state.mcpEnvText = target.value; break;
+      case "mcp-timeout": state.mcpTimeoutMs = Number(target.value) || 15_000; break;
+      case "mcp-raw-args": state.mcpRawArgs = target.value; break;
+      case "wh-port": state.whPort = target.value; break;
+      case "wh-body": state.whEditBody = target.value; break;
+      case "wh-sig": state.whHmacSignature = target.value; break;
+      case "wh-secret": state.whHmacSecret = target.value; break;
+      case "wh-algo": state.whHmacAlgo = target.value as DiagnosticsState["whHmacAlgo"]; break;
+      case "wh-enc": state.whHmacEncoding = target.value as DiagnosticsState["whHmacEncoding"]; break;
+      case "wh-replay-url": state.whReplayUrl = target.value; break;
+      case "safe-raw": state.safeRawText = target.value; break;
+      case "jwt-token":
+        state.jwtToken = target.value;
+        try {
+          state.jwtDecoded = target.value.trim() ? analyzeJWT(target.value.trim()) : null;
+        } catch {
+          state.jwtDecoded = null;
         }
-        state.runtimeBaseline = snapshot;
-        state.notice = {
-          tone: "success",
-          text: t("diagnostics.runtime.baselineSuccess"),
-        };
-      } else {
-        state.notice = {
-          tone: "success",
-          text: state.runtimeBaseline
-            ? t("diagnostics.runtime.compareSuccess")
-            : t("diagnostics.runtime.snapshotSuccess"),
-        };
-      }
-    } catch (error) {
-      if (isCurrentOperation(operation)) {
-        state.notice = bridgeIssue(
-          error,
-          captureBaseline
-            ? t("diagnostics.runtime.baselineFailure")
-            : t("diagnostics.runtime.snapshotFailure"),
-          t,
-        );
-      }
-    } finally {
-      finishOperation(operation);
-    }
-  };
-
-  const runURLPerformanceTest = async () => {
-    if (state.busy) return;
-    let targetURL: string;
-    const sampleCount = state.performanceSampleCount;
-    const timeoutMs = state.performanceTimeout;
-    const options = { ...state.performanceOptions };
-    try {
-      targetURL = validateURLPerformanceTarget(state.performanceURL, t);
-      validateURLPerformanceOptions(sampleCount, timeoutMs, t);
-      const issue = validatePerformanceOptions(options);
-      if (issue) throw new Error(t("performance.controls.validation", {
-        field: t(performanceOptionLabels[issue.field]), min: issue.min, max: issue.max,
-      }));
-    } catch (error) {
-      showValidationError(errorText(error));
-      return;
-    }
-    if (!(await confirmLargePerformanceRun(sampleCount + options.warmupSamples))) return;
-    if (disposed || state.busy) return;
-
-    state.performanceResult = null;
-    state.performanceCompletedSamples = 0;
-    state.performanceWarmupCompleted = 0;
-    state.performanceActiveRequests = 0;
-    state.performanceElapsedMs = 0;
-    state.performanceCanceling = false;
-    state.performancePhase = options.warmupSamples ? "warmup" : "running";
-    state.performanceFilter = "all";
-    state.performanceStartedAt = new Date().toISOString();
-    const startedAt = state.performanceStartedAt;
-    const operation = startOperation("performance");
-    let progressObservedAt = window.performance.now();
-    let progressElapsedMs = 0;
-    const heartbeat = window.setInterval(() => {
-      if (!isCurrentOperation(operation) || state.performancePhase === "warmup") return;
-      state.performanceElapsedMs = progressElapsedMs + window.performance.now() - progressObservedAt;
-      updatePerformanceProgress();
-    }, 500);
-    const updateLiveResults = () => {
-      performanceUpdateTimer = undefined;
-      if (!isCurrentOperation(operation)) return;
-      const container = optionalElement<HTMLElement>(root, "[data-performance-results]");
-      // Keep focused table controls intact during a live update.
-      if (container && state.performanceResult && !container.contains(document.activeElement)) {
-        setHTML(container, performanceResult(state.performanceResult, state));
-      }
-    };
-    try {
-      const run = runPerformanceTest({
-        url: targetURL, sampleCount, timeoutMs, options,
-        analyze: (input) => backend.analyzeNetwork(input),
-        cancel: (id) => backend.cancelToolOperation(id),
-        describeUnexpectedStatus: (expected, actual) => t("performance.controls.unexpectedStatus", { expected, actual }),
-        describeFailure: (result) => {
-          const failure = resultIssue(result, t, {
-            title: "diagnostics.performance.errorTitle",
-            message: "diagnostics.performance.failure",
-            hint: "diagnostics.performance.errorHint",
-          });
-          return failure
-            ? [...new Set([failure.text, failure.technical].filter(Boolean))].join(" · ")
-            : t("diagnostics.performance.sampleFailure");
-        },
-        onProgress: (progress) => {
-          if (!isCurrentOperation(operation)) return;
-          state.performanceResult = progress.summary ?? null;
-          state.performanceCompletedSamples = progress.completedSamples;
-          state.performanceWarmupCompleted = progress.warmupCompleted;
-          state.performanceActiveRequests = progress.activeRequests;
-          state.performancePhase = progress.phase;
-          state.performanceElapsedMs = progress.elapsedTimeMs;
-          progressObservedAt = window.performance.now();
-          progressElapsedMs = progress.elapsedTimeMs;
-          updatePerformanceProgress();
-          if (performanceUpdateTimer === undefined) {
-            performanceUpdateTimer = window.setTimeout(updateLiveResults, 250);
-          }
-        },
-      });
-      performanceRun = run;
-      const result = await run.completion;
-      if (!isCurrentOperation(operation)) return;
-      state.performanceResult = result.summary ?? null;
-      state.performanceCompletedSamples = result.completedSamples;
-      state.performanceElapsedMs = result.elapsedTimeMs;
-      state.performanceActiveRequests = 0;
-      if (result.summary) {
-        state.performanceHistory = [{
-          id: `run-${Date.now()}-${operation.id}`, startedAt, url: targetURL,
-          summary: result.summary, options, sampleCount, timeoutMs, status: result.status,
-        }, ...state.performanceHistory].slice(0, 5);
-      }
-      state.notice = result.status === "canceled"
-        ? { tone: "info", text: t("diagnostics.performance.canceled") }
-        : result.summary?.failedSamples
-          ? { tone: "info", text: t("diagnostics.performance.completedWithErrors", {
-              count: result.completedSamples, failed: result.summary.failedSamples,
-            }) }
-          : { tone: "success", text: t("diagnostics.performance.success", { count: result.completedSamples }) };
-    } catch (error) {
-      if (isCurrentOperation(operation)) {
-        state.notice = bridgeIssue(error, t("diagnostics.performance.failure"), t);
-      }
-    } finally {
-      window.clearInterval(heartbeat);
-      if (isCurrentOperation(operation)) {
-        performanceRun = undefined;
-        state.performanceCanceling = false;
-        if (performanceUpdateTimer !== undefined) window.clearTimeout(performanceUpdateTimer);
-        performanceUpdateTimer = undefined;
-      }
-      finishOperation(operation);
-    }
-  };
-
-  const stopURLPerformanceTest = async () => {
-    const run = performanceRun;
-    if (state.busy !== "performance" || state.performanceCanceling || !run) return;
-    state.performanceCanceling = true;
-    state.notice = null;
-    render();
-    try {
-      const accepted = await run.stop();
-      if (disposed || performanceRun !== run || state.busy !== "performance") return;
-      if (!accepted) {
-        state.performanceCanceling = false;
-        state.notice = {
-          tone: "error",
-          title: t("diagnostics.performance.cancelRejectedTitle"),
-          text: t("diagnostics.performance.cancelRejectedMessage"),
-          hint: t("diagnostics.performance.cancelRejectedHint"),
-        };
         render();
-      }
-    } catch (error) {
-      if (disposed || performanceRun !== run || state.busy !== "performance") return;
-      state.performanceCanceling = false;
-      state.notice = bridgeIssue(error, t("diagnostics.performance.cancelFailure"), t);
-      render();
+        break;
+      case "jwt-pem": state.jwtPEM = target.value; break;
+      case "jwt-jwks": state.jwtJWKSURL = target.value; break;
+      case "jwt-iss": state.jwtIssuer = target.value; break;
+      case "jwt-aud": state.jwtAudience = target.value; break;
+      case "crypto-op":
+        state.cryptoOp = target.value as CryptoInput["operation"];
+        render();
+        break;
+      case "crypto-enc": state.cryptoEncoding = target.value as "hex" | "base64"; break;
+      case "crypto-input": state.cryptoInput = target.value; break;
+      case "crypto-secret": state.cryptoSecret = target.value; break;
+      case "dev-epoch": state.devEpochInput = target.value; render(); break;
+      case "dev-cron": state.devCronInput = target.value; render(); break;
     }
-  };
-
-  const exportPerformance = (format: "json" | "csv") => {
-    const summary = state.performanceResult;
-    if (!summary) return;
-    const metadata = { url: state.performanceURL, startedAt: state.performanceStartedAt };
-    const contents = format === "json"
-      ? JSON.stringify({
-          ...JSON.parse(performanceExportJSON(summary, state.performanceOptions, metadata)),
-          configuration: {
-            url: state.performanceURL, sampleCount: state.performanceSampleCount,
-            timeoutMs: state.performanceTimeout, ...state.performanceOptions,
-          },
-          partial: state.busy === "performance" || summary.completedSamples < state.performanceSampleCount,
-        }, null, 2)
-      : performanceExportCSV(summary);
-    const url = URL.createObjectURL(new Blob([contents], {
-      type: format === "json" ? "application/json;charset=utf-8" : "text/csv;charset=utf-8",
-    }));
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = `validex-performance-${new Date().toISOString().replace(/[:.]/g, "-")}.${format}`;
-    document.body.append(link);
-    link.click();
-    link.remove();
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-    state.notice = { tone: "success", text: t("performance.controls.downloaded") };
-    render();
-  };
-
-  const copyPerformanceSummary = async () => {
-    if (!state.performanceResult) return;
-    const copied = await copyText(performanceSummaryText(
-      state.performanceResult, state.performanceOptions,
-      { url: state.performanceURL, startedAt: state.performanceStartedAt },
-    ));
-    if (disposed) return;
-    state.notice = { tone: copied ? "success" : "error", text: t(copied
-      ? "performance.controls.copied" : "performance.controls.copyFailed") };
-    render();
-  };
-
-  const compareEnvironments = async () => {
-    const targets = state.environmentTargets
-      .map((target) => ({
-        name: target.name.trim(),
-        baseUrl: target.baseUrl.trim(),
-      }))
-      .filter((target) => target.baseUrl !== "");
-    if (targets.length < 2) {
-      showValidationError(t("diagnostics.environment.twoRequired"));
-      return;
-    }
-    const unsafe = !isSafeEnvironmentMethod(state.environmentMethod);
-    if (unsafe && !state.allowUnsafe) {
-      showValidationError(
-        t("diagnostics.environment.unsafeWarning", {
-          method: state.environmentMethod,
-        }),
-      );
-      return;
-    }
-    let headers: Record<string, string>;
-    try {
-      headers = parseHeaders(state.environmentHeaders, t);
-    } catch (error) {
-      showValidationError(errorText(error));
-      return;
-    }
-    const operation = startOperation("environments");
-    try {
-      const result = await backend.compareEnvironments({
-        method: state.environmentMethod,
-        path: state.environmentPath.trim(),
-        headers: Object.fromEntries(
-          Object.entries(headers).map(([key, value]) => [key, [value]]),
-        ),
-        body: state.environmentBody,
-        targets,
-        ignoreJsonPaths: parseList(state.environmentIgnorePaths),
-        ignoreHeaders: [],
-        allowUnsafe: state.allowUnsafe,
-        timeoutMs: state.environmentTimeout,
-      });
-      if (!isCurrentOperation(operation)) return;
-      state.environmentResult = result;
-      state.notice =
-        resultIssue(result, t) ?? {
-          tone: "success",
-          text: t("diagnostics.environment.success", {
-            count: targets.length,
-          }),
-        };
-    } catch (error) {
-      if (isCurrentOperation(operation)) {
-        state.notice = bridgeIssue(
-          error,
-          t("diagnostics.environment.failure"),
-          t,
-        );
-      }
-    } finally {
-      finishOperation(operation);
-    }
-  };
-
-  const analyzeThreads = async () => {
-    if (!state.threadDump.trim()) {
-      showValidationError(t("diagnostics.thread.required"));
-      return;
-    }
-    const operation = startOperation("thread");
-    try {
-      const result = await backend.analyzeThreadDump({
-        text: state.threadDump,
-      });
-      if (!isCurrentOperation(operation)) return;
-      state.threadResult = result;
-      state.notice =
-        resultIssue(result, t) ?? {
-          tone: "success",
-          text: t("diagnostics.thread.success", {
-            count: result.threadCount ?? 0,
-          }),
-        };
-    } catch (error) {
-      if (isCurrentOperation(operation)) {
-        state.notice = bridgeIssue(
-          error,
-          t("diagnostics.thread.failure"),
-          t,
-        );
-      }
-    } finally {
-      finishOperation(operation);
-    }
-  };
-
-  const searchLogs = async () => {
-    if (!state.logText.trim() || !state.traceQuery.trim()) {
-      showValidationError(t("diagnostics.log.required"));
-      return;
-    }
-    const operation = startOperation("logs");
-    try {
-      const result = await backend.searchTraceLog({
-        text: state.logText,
-        query: state.traceQuery.trim(),
-        caseSensitive: state.caseSensitive,
-      });
-      if (!isCurrentOperation(operation)) return;
-      state.logResult = result;
-      state.notice =
-        resultIssue(result, t) ?? {
-          tone: "success",
-          text: t("diagnostics.log.success", {
-            count: result.matches?.length ?? 0,
-          }),
-        };
-    } catch (error) {
-      if (isCurrentOperation(operation)) {
-        state.notice = bridgeIssue(
-          error,
-          t("diagnostics.log.failure"),
-          t,
-        );
-      }
-    } finally {
-      finishOperation(operation);
-    }
-  };
-
-  const analyzeCoverage = async () => {
-    let known: CoverageInput["known"];
-    let observed: CoverageInput["observed"];
-    try {
-      known = parseKnownEndpoints(state.knownEndpoints, t);
-      observed = parseObservedCalls(state.observedCalls, t);
-      if (known.length === 0) {
-        throw new Error(t("diagnostics.coverage.knownRequired"));
-      }
-    } catch (error) {
-      showValidationError(errorText(error));
-      return;
-    }
-    const operation = startOperation("coverage");
-    try {
-      const result = await backend.analyzeEndpointCoverage({
-        known,
-        observed,
-      });
-      if (!isCurrentOperation(operation)) return;
-      state.coverageResult = result;
-      state.notice =
-        resultIssue(result, t) ?? {
-          tone: "success",
-          text: t("diagnostics.coverage.success", {
-            covered: result.covered ?? 0,
-            total: result.totalKnown ?? 0,
-          }),
-        };
-    } catch (error) {
-      if (isCurrentOperation(operation)) {
-        state.notice = bridgeIssue(
-          error,
-          t("diagnostics.coverage.failure"),
-          t,
-        );
-      }
-    } finally {
-      finishOperation(operation);
-    }
-  };
-
-  const analyzeRecordedCoverage = async () => {
-    const operation = startOperation("coverage-recorded");
-    try {
-      const result = await backend.analyzeEndpointCoverage({
-        known: [],
-        observed: [],
-      });
-      if (!isCurrentOperation(operation)) return;
-      state.coverageResult = result;
-      state.notice =
-        resultIssue(result, t) ?? {
-          tone: "success",
-          text: t("diagnostics.coverage.sessionSuccess", {
-            covered: result.covered ?? 0,
-            total: result.totalKnown ?? 0,
-          }),
-        };
-    } catch (error) {
-      if (isCurrentOperation(operation)) {
-        state.notice = bridgeIssue(
-          error,
-          t("diagnostics.coverage.sessionFailure"),
-          t,
-        );
-      }
-    } finally {
-      finishOperation(operation);
-    }
-  };
-
-  const selectMode = (mode: DiagnosticsMode, focus = false) => {
-    if (mode !== state.mode) {
-      const stale = invalidatePendingOperation();
-      state.mode = mode;
-      if (!stale) state.notice = null;
-      render();
-    }
-    if (focus) {
-      optionalElement<HTMLButtonElement>(
-        root,
-        `[data-diagnostics-mode="${mode}"]`,
-      )?.focus();
-    }
-  };
-
-  const selectThreadMode = (mode: ThreadLogMode, focus = false) => {
-    if (mode !== state.threadLogMode) {
-      const stale = invalidatePendingOperation();
-      state.threadLogMode = mode;
-      if (!stale) state.notice = null;
-      render();
-    }
-    if (focus) {
-      optionalElement<HTMLButtonElement>(
-        root,
-        `[data-diagnostics-thread-mode="${mode}"]`,
-      )?.focus();
-    }
-  };
-
-  const clearRuntimeInputResult = (): boolean => {
-    const changed = Boolean(
-      state.runtimeResult || state.runtimeBaseline || state.notice || state.busy,
-    );
-    state.runtimeResult = null;
-    state.runtimeBaseline = undefined;
-    state.notice = null;
-    return invalidatePendingOperation() || changed;
-  };
-
-  const clearPerformanceInputResult = (): boolean => {
-    const changed = Boolean(
-      state.performanceResult ||
-        state.performanceCompletedSamples ||
-        state.notice ||
-        state.busy,
-    );
-    state.performanceResult = null;
-    state.performanceCompletedSamples = 0;
-    state.notice = null;
-    return invalidatePendingOperation() || changed;
-  };
-
-  const clearEnvironmentInputResult = (): boolean => {
-    const changed = Boolean(
-      state.environmentResult || state.notice || state.busy,
-    );
-    state.environmentResult = null;
-    state.notice = null;
-    return invalidatePendingOperation() || changed;
-  };
-
-  const clearThreadInputResult = (): boolean => {
-    const changed = Boolean(state.threadResult || state.notice || state.busy);
-    state.threadResult = null;
-    state.notice = null;
-    return invalidatePendingOperation() || changed;
-  };
-
-  const clearLogInputResult = (): boolean => {
-    const changed = Boolean(state.logResult || state.notice || state.busy);
-    state.logResult = null;
-    state.notice = null;
-    return invalidatePendingOperation() || changed;
-  };
-
-  const clearCoverageInputResult = (): boolean => {
-    const changed = Boolean(state.coverageResult || state.notice || state.busy);
-    state.coverageResult = null;
-    state.notice = null;
-    return invalidatePendingOperation() || changed;
-  };
-
-  const handleControl = (event: Event) => {
-    const element = event.target;
-    if (
-      !(
-        element instanceof HTMLInputElement ||
-        element instanceof HTMLTextAreaElement ||
-        element instanceof HTMLSelectElement
-      )
-    ) {
-      return;
-    }
-    const control = element.dataset.diagnosticsControl;
-    if (!control) return;
-    let shouldRender = false;
-
-    if (control.startsWith("performance-option-")) {
-      if (state.busy) return;
-      const key = control.slice("performance-option-".length) as keyof PerformanceOptions;
-      if (!Object.prototype.hasOwnProperty.call(performanceOptionLabels, key)) return;
-      state.performanceOptions = { ...state.performanceOptions, [key]: Number(element.value) };
-      state.performanceProfile = "custom";
-      if (key !== "p95TargetMs" && key !== "errorBudgetPercent") clearPerformanceInputResult();
-      if (event.type === "change") render();
-      return;
-    }
-
-    switch (control) {
-      case "spring-body":
-        shouldRender = Boolean(state.springAnalysis || state.notice);
-        state.springBody = element.value;
-        state.springAnalysis = null;
-        state.notice = null;
-        break;
-      case "spring-status":
-        shouldRender = Boolean(state.springAnalysis || state.notice);
-        state.springStatus = Number(element.value) || 0;
-        state.springAnalysis = null;
-        state.notice = null;
-        break;
-      case "spring-headers":
-        shouldRender = Boolean(state.springAnalysis || state.notice);
-        state.springHeaders = element.value;
-        state.springAnalysis = null;
-        state.notice = null;
-        break;
-      case "jwt-input":
-        shouldRender = Boolean(state.jwtAnalysis || state.notice);
-        state.jwtInput = element.value;
-        state.jwtAnalysis = null;
-        state.notice = null;
-        break;
-      case "actuator-url":
-        state.actuatorURL = element.value;
-        shouldRender = clearRuntimeInputResult();
-        break;
-      case "actuator-headers":
-        state.actuatorHeaders = element.value;
-        shouldRender = clearRuntimeInputResult();
-        break;
-      case "actuator-timeout": {
-        const timeout = Math.max(
-          1,
-          Math.min(30_000, Number(element.value) || 1),
-        );
-        state.actuatorTimeout = timeout;
-        element.value = String(timeout);
-        shouldRender = clearRuntimeInputResult();
-        break;
-      }
-      case "metric-names":
-        state.metricNames = element.value;
-        shouldRender = clearRuntimeInputResult();
-        break;
-      case "include-mappings":
-        if (element instanceof HTMLInputElement) {
-          state.includeMappings = element.checked;
-          shouldRender = clearRuntimeInputResult();
-        }
-        break;
-      case "performance-url":
-        if (state.busy) return;
-        state.performanceURL = element.value;
-        shouldRender = clearPerformanceInputResult();
-        break;
-      case "performance-timeout": {
-        if (state.busy) return;
-        const timeout = Number(element.value);
-        state.performanceTimeout = Number.isFinite(timeout) ? timeout : 0;
-        state.performanceProfile = "custom";
-        shouldRender = clearPerformanceInputResult() || event.type === "change";
-        break;
-      }
-      case "performance-samples": {
-        if (state.busy) return;
-        const samples = Number(element.value);
-        state.performanceSampleCount = Number.isFinite(samples) ? samples : 0;
-        state.performanceProfile = "custom";
-        shouldRender = clearPerformanceInputResult() || event.type === "change";
-        break;
-      }
-      case "performance-filter":
-        if (["all", "errors", "slow"].includes(element.value)) {
-          state.performanceFilter = element.value as PerformanceSampleFilter;
-          shouldRender = true;
-        }
-        break;
-      case "performance-order":
-        if (["original", "slowest", "fastest"].includes(element.value)) {
-          state.performanceOrder = element.value as PerformanceSampleOrder;
-          shouldRender = true;
-        }
-        break;
-      case "environment-method":
-        state.environmentMethod = element.value;
-        if (isSafeEnvironmentMethod(element.value)) {
-          state.allowUnsafe = false;
-        }
-        clearEnvironmentInputResult();
-        shouldRender = true;
-        break;
-      case "environment-path":
-        state.environmentPath = element.value;
-        shouldRender = clearEnvironmentInputResult();
-        break;
-      case "environment-body":
-        state.environmentBody = element.value;
-        shouldRender = clearEnvironmentInputResult();
-        break;
-      case "environment-headers":
-        state.environmentHeaders = element.value;
-        shouldRender = clearEnvironmentInputResult();
-        break;
-      case "environment-ignore-paths":
-        state.environmentIgnorePaths = element.value;
-        shouldRender = clearEnvironmentInputResult();
-        break;
-      case "environment-timeout": {
-        const timeout = Math.max(
-          1,
-          Math.min(30_000, Number(element.value) || 1),
-        );
-        state.environmentTimeout = timeout;
-        element.value = String(timeout);
-        shouldRender = clearEnvironmentInputResult();
-        break;
-      }
-      case "environment-target": {
-        const index = Number(element.dataset.targetIndex);
-        const field = element.dataset.targetField;
-        const target = state.environmentTargets[index];
-        if (target && (field === "name" || field === "baseUrl")) {
-          target[field] = element.value;
-          shouldRender = clearEnvironmentInputResult();
-        }
-        break;
-      }
-      case "allow-unsafe":
-        if (element instanceof HTMLInputElement) {
-          state.allowUnsafe = element.checked;
-          clearEnvironmentInputResult();
-          shouldRender = true;
-        }
-        break;
-      case "thread-dump":
-        state.threadDump = element.value;
-        shouldRender = clearThreadInputResult();
-        break;
-      case "log-text":
-        state.logText = element.value;
-        shouldRender = clearLogInputResult();
-        break;
-      case "trace-query":
-        state.traceQuery = element.value;
-        shouldRender = clearLogInputResult();
-        break;
-      case "case-sensitive":
-        if (element instanceof HTMLInputElement) {
-          state.caseSensitive = element.checked;
-          shouldRender = clearLogInputResult();
-        }
-        break;
-      case "known-endpoints":
-        state.knownEndpoints = element.value;
-        shouldRender = clearCoverageInputResult();
-        break;
-      case "observed-calls":
-        state.observedCalls = element.value;
-        shouldRender = clearCoverageInputResult();
-        break;
-    }
-    if (shouldRender) render();
-  };
-
-  lifecycle.listen(root, "input", handleControl);
-  lifecycle.listen(root, "change", handleControl);
-
-  delegate(
-    lifecycle,
-    root,
-    "click",
-    "[data-diagnostics-mode]",
-    (_event, element) => {
-      const mode = element.dataset.diagnosticsMode as
-        | DiagnosticsMode
-        | undefined;
-      if (mode && diagnosticsModes.includes(mode)) selectMode(mode);
-    },
-  );
-
-  delegate(
-    lifecycle,
-    root,
-    "keydown",
-    "[data-diagnostics-mode]",
-    (event, element) => {
-      const modes = modeDefinitions();
-      const current = modes.findIndex(
-        (item) => item.id === element.dataset.diagnosticsMode,
-      );
-      if (current < 0) return;
-      let next: number | undefined;
-      if (event.key === "ArrowRight") next = (current + 1) % modes.length;
-      if (event.key === "ArrowLeft") {
-        next = (current - 1 + modes.length) % modes.length;
-      }
-      if (event.key === "Home") next = 0;
-      if (event.key === "End") next = modes.length - 1;
-      if (next === undefined) return;
-      event.preventDefault();
-      const nextMode = modes[next];
-      if (nextMode) selectMode(nextMode.id, true);
-    },
-  );
-
-  delegate(
-    lifecycle,
-    root,
-    "click",
-    "[data-diagnostics-thread-mode]",
-    (_event, element) => {
-      const mode = element.dataset.diagnosticsThreadMode as
-        | ThreadLogMode
-        | undefined;
-      if (mode === "thread" || mode === "logs") selectThreadMode(mode);
-    },
-  );
-
-  delegate(
-    lifecycle,
-    root,
-    "keydown",
-    "[data-diagnostics-thread-mode]",
-    (event, element) => {
-      const modes: readonly ThreadLogMode[] = ["thread", "logs"];
-      const current = modes.indexOf(
-        element.dataset.diagnosticsThreadMode as ThreadLogMode,
-      );
-      if (current < 0) return;
-      let next: number | undefined;
-      if (event.key === "ArrowRight") next = (current + 1) % modes.length;
-      if (event.key === "ArrowLeft") {
-        next = (current - 1 + modes.length) % modes.length;
-      }
-      if (event.key === "Home") next = 0;
-      if (event.key === "End") next = modes.length - 1;
-      if (next === undefined) return;
-      event.preventDefault();
-      const nextMode = modes[next];
-      if (nextMode) selectThreadMode(nextMode, true);
-    },
-  );
-
-  delegate(lifecycle, root, "click", "[data-performance-history]", (_event, element) => {
-    if (state.busy) return;
-    const run = state.performanceHistory.find((entry) => entry.id === element.dataset.performanceHistory);
-    if (!run) return;
-    state.performanceURL = run.url;
-    state.performanceStartedAt = run.startedAt;
-    state.performanceTimeout = run.timeoutMs;
-    state.performanceSampleCount = run.sampleCount;
-    state.performanceOptions = { ...run.options };
-    state.performanceProfile = "custom";
-    state.performanceResult = run.summary;
-    state.performanceCompletedSamples = run.summary.completedSamples;
-    state.performanceElapsedMs = run.summary.elapsedTimeMs ?? 0;
-    state.performanceFilter = "all";
-    state.performanceOrder = "original";
-    state.notice = { tone: "info", text: t("performance.controls.loadedRun") };
-    render();
   });
 
-  lifecycle.listen(root, "click", (event) => {
-    const element = eventElement<HTMLElement>(
-      event,
-      "[data-diagnostics-action]",
-    );
-    const action = element?.dataset.diagnosticsAction;
+  lifecycle.listen(root, "change", (event) => {
+    const target = event.target;
+    if (!(target instanceof HTMLInputElement)) return;
+    switch (target.dataset.diagCheck) {
+      case "safe-tokens": state.safeMaskTokens = target.checked; break;
+      case "safe-secrets": state.safeMaskSecrets = target.checked; break;
+      case "safe-pii": state.safeMaskPII = target.checked; break;
+      case "safe-ips": state.safeMaskIPs = target.checked; break;
+      case "safe-prompt": state.safeIncludePrompt = target.checked; break;
+      case "jwt-remote": state.jwtAllowRemoteJWKS = target.checked; break;
+    }
+  });
+
+  lifecycle.listen(root, "click", async (event) => {
+    const btn = eventElement<HTMLElement>(event, "[data-diag-action]");
+    if (!btn) return;
+    const action = btn.dataset.diagAction;
+    const value = btn.dataset.value ?? "";
+    state.notice = null;
+
     switch (action) {
-      case "load-active-response":
-        loadActiveResponse();
-        break;
-      case "analyze-spring":
-        runSpringAnalysis();
-        break;
-      case "analyze-jwt":
-        runJWTAnalysis();
-        break;
-      case "runtime-baseline":
-        void inspectRuntime(true);
-        break;
-      case "runtime-snapshot":
-        void inspectRuntime(false);
-        break;
-      case "clear-runtime-baseline":
-        state.runtimeBaseline = undefined;
-        state.notice = {
-          tone: "info",
-          text: t("diagnostics.runtime.baselineCleared"),
-        };
+      case "tab":
+        state.tab = value as DiagnosticsTab;
+        if (state.tab === "webhook") void syncWebhookStatus();
         render();
-        break;
-      case "performance-run":
-        void runURLPerformanceTest();
-        break;
-      case "performance-stop":
-        void stopURLPerformanceTest();
-        break;
-      case "performance-profile": {
-        if (state.busy) break;
-        const preset = performancePresets.find((item) => item.id === element?.dataset.performanceProfile);
-        if (!preset) break;
-        clearPerformanceInputResult();
-        state.performanceProfile = preset.id;
-        state.performanceSampleCount = preset.sampleCount;
-        state.performanceTimeout = preset.timeoutMs;
-        state.performanceOptions = { ...preset.options };
+        return;
+      case "mcp-transport":
+        state.mcpTransport = value as MCPTransport;
         render();
-        break;
-      }
-      case "performance-from-request": {
-        if (state.busy) break;
-        const url = activeRequest()?.url;
-        if (!url?.trim()) {
-          showValidationError(t("performance.controls.noRequest"));
-          break;
-        }
-        clearPerformanceInputResult();
-        state.performanceURL = url;
+        return;
+      case "mcp-cat":
+        state.mcpCatalogTab = value as MCPCatalogTab;
+        state.mcpSelectedName = "";
+        initMCPFormForSelection();
         render();
-        break;
-      }
-      case "performance-baseline":
-        if (state.performanceResult) {
-          state.performanceBaseline = state.performanceResult;
-          state.notice = { tone: "success", text: t("performance.controls.savedBaseline") };
+        return;
+      case "mcp-select":
+        state.mcpSelectedName = value;
+        initMCPFormForSelection();
+        render();
+        return;
+      case "mcp-arg-mode":
+        state.mcpArgMode = value as "form" | "json";
+        render();
+        return;
+      case "mcp-toggle-wire":
+        state.mcpShowWire = !state.mcpShowWire;
+        render();
+        return;
+      case "mcp-inspect": {
+        state.mcpBusy = true;
+        render();
+        try {
+          const res = await backend.inspectMCP({
+            transport: state.mcpTransport,
+            url: state.mcpURL.trim(),
+            headers: parseKeyValueLines(state.mcpHeadersText, ":"),
+            command: state.mcpCommand.trim(),
+            args: splitCommandArgs(state.mcpArgsText),
+            env: parseKeyValueLines(state.mcpEnvText, "="),
+            timeoutMs: state.mcpTimeoutMs,
+          });
+          if (disposed) return;
+          state.mcpInspect = res;
+          if (!res.ok) {
+            state.notice = { tone: "error", text: res.error || t("backendLab.mcpConnectionFailed") };
+          } else {
+            state.mcpCatalogTab = res.tools.length > 0 ? "tools" : res.resources.length > 0 ? "resources" : "prompts";
+            state.mcpSelectedName = "";
+            initMCPFormForSelection();
+          }
+        } catch (err) {
+          state.notice = { tone: "error", text: String(err) };
+        } finally {
+          state.mcpBusy = false;
           render();
         }
-        break;
-      case "performance-clear-baseline":
-        state.performanceBaseline = null;
-        state.notice = { tone: "info", text: t("performance.controls.clearedBaseline") };
+        return;
+      }
+      case "mcp-call": {
+        const kind = state.mcpCatalogTab === "tools" ? "tool" : state.mcpCatalogTab === "resources" ? "resource" : "prompt";
+        let args: Record<string, unknown> = {};
+        if (kind === "tool") {
+          if (state.mcpArgMode === "json") {
+            try {
+              args = JSON.parse(state.mcpRawArgs || "{}");
+            } catch {
+              state.notice = { tone: "error", text: t("backendLab.invalidJsonArguments") };
+              render();
+              return;
+            }
+          } else {
+            const tool = selectedTool();
+            args = buildArgumentsFromForm(extractSchemaFields(tool?.inputSchema), state.mcpFormValues);
+          }
+        } else if (kind === "prompt") {
+          args = { ...state.mcpFormValues };
+        }
+        state.mcpCallBusy = true;
         render();
-        break;
-      case "performance-export-json":
-        exportPerformance("json");
-        break;
-      case "performance-export-csv":
-        exportPerformance("csv");
-        break;
-      case "performance-copy-summary":
-        void copyPerformanceSummary();
-        break;
-      case "compare-environments":
-        void compareEnvironments();
-        break;
-      case "analyze-threads":
-        void analyzeThreads();
-        break;
-      case "use-active-trace":
-        state.traceQuery = activeRequest()?.response?.traceId ?? "";
-        state.logResult = null;
-        state.notice = null;
-        invalidatePendingOperation();
+        try {
+          const res = await backend.callMCP({
+            transport: state.mcpTransport,
+            url: state.mcpURL.trim(),
+            headers: parseKeyValueLines(state.mcpHeadersText, ":"),
+            command: state.mcpCommand.trim(),
+            args: splitCommandArgs(state.mcpArgsText),
+            env: parseKeyValueLines(state.mcpEnvText, "="),
+            timeoutMs: state.mcpTimeoutMs,
+            kind,
+            name: kind !== "resource" ? state.mcpSelectedName : undefined,
+            uri: kind === "resource" ? state.mcpSelectedName : undefined,
+            arguments: args,
+          });
+          if (disposed) return;
+          state.mcpCallResult = res;
+        } catch (err) {
+          state.notice = { tone: "error", text: String(err) };
+        } finally {
+          state.mcpCallBusy = false;
+          render();
+        }
+        return;
+      }
+      case "copy-mcp-result":
+        if (state.mcpCallResult) {
+          await copyText(state.mcpCallResult.error || prettyJSON(state.mcpCallResult.result));
+          state.notice = { tone: "success", text: t("backendLab.mcpResultCopied") };
+          render();
+        }
+        return;
+
+      // --- Webhook Catcher ---
+      case "wh-start": {
+        state.whBusy = true;
         render();
-        break;
-      case "search-logs":
-        void searchLogs();
-        break;
-      case "coverage-recorded":
-        void analyzeRecordedCoverage();
-        break;
-      case "coverage-calculate":
-        void analyzeCoverage();
-        break;
+        try {
+          const res = await backend.startWebhookCatcher(Number(state.whPort) || 0);
+          if (disposed) return;
+          state.whStatus = res;
+          if (res.error) state.notice = { tone: "error", text: res.error };
+          else startWebhookPolling();
+        } finally {
+          state.whBusy = false;
+          render();
+        }
+        return;
+      }
+      case "wh-stop":
+        stopWebhookPolling();
+        state.whStatus = await backend.stopWebhookCatcher();
+        render();
+        return;
+      case "wh-clear":
+        state.whStatus = await backend.clearWebhookEvents();
+        selectWebhookEvent(undefined);
+        state.whReplayResult = null;
+        render();
+        return;
+      case "wh-copy-url":
+        if (state.whStatus.url) {
+          await copyText(state.whStatus.url);
+          state.notice = { tone: "success", text: t("backendLab.webhookUrlCopied") };
+          render();
+        }
+        return;
+      case "wh-sample": {
+        const res = await backend.sendSampleWebhook(value, state.whHmacSecret);
+        if (!res.ok) {
+          state.notice = { tone: "error", text: res.error || t("backendLab.failedToSendSample") };
+        } else {
+          state.whStatus = await backend.getWebhookCatcher();
+          if (res.event) selectWebhookEvent(res.event);
+        }
+        render();
+        return;
+      }
+      case "wh-select": {
+        const found = state.whStatus.events.find((e) => e.id === value);
+        selectWebhookEvent(found);
+        state.whReplayResult = null;
+        render();
+        return;
+      }
+      case "wh-verify": {
+        state.whHmacResult = await backend.verifyWebhookHMAC({
+          payload: state.whEditBody,
+          secret: state.whHmacSecret,
+          signature: state.whHmacSignature,
+          algorithm: state.whHmacAlgo,
+          encoding: state.whHmacEncoding,
+        });
+        if (state.whHmacResult.error) {
+          state.notice = { tone: "error", text: state.whHmacResult.error };
+        }
+        render();
+        return;
+      }
+      case "wh-replay": {
+        const ev = selectedWebhook();
+        const headers: Record<string, string> = {};
+        if (ev) {
+          for (const [k, vals] of Object.entries(ev.headers || {})) {
+            if (vals[0]) headers[k] = vals[0];
+          }
+        }
+        state.whReplayBusy = true;
+        render();
+        try {
+          state.whReplayResult = await backend.replayWebhook({
+            targetUrl: state.whReplayUrl.trim(),
+            method: ev?.method || "POST",
+            headers,
+            body: state.whEditBody,
+            count: Number(value) || 1,
+          });
+          if (state.whReplayResult.error) {
+            state.notice = { tone: "error", text: state.whReplayResult.error };
+          }
+        } finally {
+          state.whReplayBusy = false;
+          render();
+        }
+        return;
+      }
+
+      // --- Auth / Crypto / Safe AI ---
+      case "auth-sub":
+        state.authSubTab = value as AuthSubTab;
+        render();
+        return;
+      case "safe-from-request": {
+        const text = captureActiveRequestText();
+        if (!text) {
+          state.notice = { tone: "info", text: t("backendLab.noActiveRequestTab") };
+        } else {
+          state.safeRawText = text;
+        }
+        render();
+        return;
+      }
+      case "safe-run":
+        if (!state.safeRawText.trim()) {
+          state.notice = { tone: "info", text: t("backendLab.enterTextOrLoad") };
+          render();
+          return;
+        }
+        state.safeResult = await backend.buildSafeAIBundle({
+          title: state.safeTitle,
+          rawText: state.safeRawText,
+          maskTokens: state.safeMaskTokens,
+          maskSecrets: state.safeMaskSecrets,
+          maskPII: state.safeMaskPII,
+          maskIPs: state.safeMaskIPs,
+          locale: getLocale(),
+          includePrompt: state.safeIncludePrompt,
+        });
+        render();
+        return;
+      case "safe-copy":
+        if (state.safeResult?.markdown) {
+          await copyText(state.safeResult.markdown);
+          state.notice = { tone: "success", text: t("backendLab.redactedAiBundleCopied") };
+          render();
+        }
+        return;
+      case "jwt-verify": {
+        state.jwtBusy = true;
+        render();
+        try {
+          state.jwtVerifyResult = await backend.verifyJWT({
+            operationId: `jwt-${Date.now()}`,
+            token: state.jwtToken.trim(),
+            pem: state.jwtPEM.trim(),
+            jwksUrl: state.jwtJWKSURL.trim(),
+            expectedIssuer: state.jwtIssuer.trim(),
+            expectedAudience: state.jwtAudience.trim(),
+            allowRemoteJwks: state.jwtAllowRemoteJWKS,
+            timeoutMs: 10_000,
+          });
+        } finally {
+          state.jwtBusy = false;
+          render();
+        }
+        return;
+      }
+      case "crypto-run":
+        state.cryptoResult = await backend.computeCrypto({
+          operation: state.cryptoOp,
+          input: state.cryptoInput,
+          secret: state.cryptoSecret,
+          encoding: state.cryptoEncoding,
+        });
+        render();
+        return;
+      case "crypto-copy":
+        if (state.cryptoResult?.output) {
+          await copyText(state.cryptoResult.output);
+          state.notice = { tone: "success", text: t("backendLab.resultCopied") };
+          render();
+        }
+        return;
+      case "regen-ids":
+        state.devUUID = generateUUIDv4();
+        state.devULID = generateULID();
+        render();
+        return;
+      case "epoch-now":
+        state.devEpochInput = String(Math.floor(Date.now() / 1000));
+        render();
+        return;
+      case "copy-text":
+        if (value) {
+          await copyText(value);
+          state.notice = { tone: "success", text: t("backendLab.copiedToClipboard") };
+          render();
+        }
+        return;
     }
   });
 
-  lifecycle.add(
-    subscribeLocale(() => {
-      const stale = invalidatePendingOperation();
-      if (!stale) state.notice = null;
-      const nextDefaultEnvironmentNames = [
-        t("diagnostics.environment.defaultName.local"),
-        t("diagnostics.environment.defaultName.test"),
-        t("diagnostics.environment.defaultName.staging"),
-      ];
-      state.environmentTargets = state.environmentTargets.map(
-        (target, index) => ({
-          ...target,
-          name:
-            target.name === defaultEnvironmentNames[index]
-              ? (nextDefaultEnvironmentNames[index] ?? target.name)
-              : target.name,
-        }),
-      );
-      defaultEnvironmentNames = nextDefaultEnvironmentNames;
-      if (state.springAnalysis && state.springBody.trim()) {
-        try {
-          const headers = parseHeaders(state.springHeaders, t);
-          const normalizedHeaders = Object.fromEntries(
-            Object.entries(headers).map(([key, value]) => [key, [value]]),
-          );
-          state.springAnalysis = localizeSpringFallbacks(
-            analyzeSpringError(
-              state.springBody,
-              state.springStatus,
-              normalizedHeaders,
-            ),
-            state.springBody,
-            t,
-          );
-        } catch {
-          state.springAnalysis = null;
-        }
-      }
-      render();
-    }),
-  );
-  lifecycle.add(
-    subscribeWhenWorkspaceActive(activityView, () => {
-      render();
-    }),
-  );
+  lifecycle.add(subscribeLocale(() => render()));
   lifecycle.add(() => {
-    for (const activity of operationActivities.values()) activity.dispose();
-    operationActivities.clear();
-    performanceConfirmationDialog?.dispose();
-    performanceConfirmationDialog = undefined;
-    cancelActivePerformanceOperation();
     disposed = true;
-    operationSequence += 1;
+    stopWebhookPolling();
     root.replaceChildren();
   });
 
   render();
   return lifecycle;
-}
-
-export function mountDiagnosticsLab(root: HTMLElement): Disposable {
-  return mountDiagnosticsWorkspace(root, "spring");
-}
-
-export function mountPerformanceLab(root: HTMLElement): Disposable {
-  return mountDiagnosticsWorkspace(root, "performance");
 }

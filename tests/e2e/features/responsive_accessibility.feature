@@ -72,7 +72,7 @@ Feature: Use Validex across viewport sizes and input methods
     When I use the documented workspace, request tab, request section, and response view keys
     Then each navigation group keeps exactly one tab in the keyboard tab order
     And focus and selected state move together
-    When I use the new request, send, save, and reopen closed tab shortcuts
+    When I use the new request, duplicate, send, save, and reopen closed tab shortcuts
     Then each shortcut performs its documented action once
 
   @keyboard @dialog @resizer

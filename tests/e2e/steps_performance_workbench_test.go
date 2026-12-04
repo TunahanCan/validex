@@ -27,6 +27,157 @@ func registerPerformanceWorkbenchSteps(context *godog.ScenarioContext, world *br
 	context.Step(`^I restore the earlier performance run from history$`, world.performanceRestoreEarlierRun)
 	context.Step(`^the earlier samples return without additional network requests$`, world.performanceHistoryDoesNotRunRequests)
 	context.Step(`^the retained performance baseline can be cleared$`, world.performanceClearRetainedBaseline)
+	context.Step(`^I run the local scenario load engine$`, world.performanceRunLocalLoadEngine)
+	context.Step(`^the native load engine receives the full plan and returns its report$`, world.performanceLocalPlanAndReport)
+	context.Step(`^offered load, wire requests, phase timings, and thresholds are visible$`, world.performanceLocalTelemetryVisible)
+	context.Step(`^an unmatched threshold scope exposes its failure reason$`, world.performanceThresholdFailureVisible)
+	context.Step(`^I export the protected local load report$`, world.performanceExportLocalReport)
+	context.Step(`^the JSON and HTML load reports contain no request secrets$`, world.performanceExportedReportsAreRedacted)
+}
+
+func (w *browserWorld) performanceRunLocalLoadEngine() error {
+	if err := w.run(
+		chromedp.Click(`[data-performance-mode="load"]`, chromedp.ByQuery),
+		chromedp.WaitVisible(`[data-performance-action="start"]`, chromedp.ByQuery),
+		chromedp.Evaluate(`(() => {
+			const editor = document.querySelector('[data-performance-plan]');
+			const plan = JSON.parse(editor.value);
+			plan.name = "Secret-bearing E2E load report";
+			plan.variables = { api_token: "variable-secret-e2e", region: "private-region-e2e" };
+			plan.tags = { tenant: "plan-tag-secret-e2e" };
+			plan.dataFeeder = { mode: "sequential", rows: [{ account: "feeder-secret-e2e" }] };
+			const step = plan.scenario.steps[0];
+			step.request.method = "POST";
+			step.request.url = "http://localhost:8080/accounts/path-secret-e2e?token=query-secret-e2e&page=private-page-e2e#fragment-secret-e2e";
+			step.request.headers = [
+				{ name: "Authorization", value: "Bearer header-secret-e2e" },
+				{ name: "X-Client", value: "non-sensitive-header-e2e" }
+			];
+			step.request.body = '{"password":"body-secret-e2e"}';
+			step.variables = { step_token: "step-variable-secret-e2e" };
+			step.tags = { tenant: "step-tag-secret-e2e" };
+			plan.workload.stages[0] = { name: "fixed iterations", model: "constant-vus", iterations: 7, vus: 2 };
+			plan.thresholds.find((threshold) => threshold.metric === "error_rate").value = 0.5;
+			plan.thresholds.push({
+				name: "Unmatched request scope",
+				metric: "success_rate",
+				operator: "gte",
+				value: 1,
+				scope: { stepId: "missing-step" }
+			});
+			editor.value = JSON.stringify(plan, null, 2);
+			document.querySelector('[data-performance-action="apply-plan"]').click();
+		})()`, nil),
+		chromedp.WaitVisible(`[data-performance-action="start"]`, chromedp.ByQuery),
+		chromedp.Click(`[data-performance-action="start"]`, chromedp.ByQuery),
+	); err != nil {
+		return fmt.Errorf("start local scenario load engine: %w", err)
+	}
+	return w.performanceWait(`document.querySelector('.performance-engine-result-header .tool-eyebrow')?.textContent.trim() === "COMPLETED"`, "completed local load run")
+}
+
+func (w *browserWorld) performanceLocalPlanAndReport() error {
+	return w.performanceWait(`(() => {
+		const calls = globalThis.__VALIDEX_E2E__.calls;
+		const start = calls.find((call) => call.method === "StartPerformanceRun");
+		const snapshots = calls.filter((call) => call.method === "GetPerformanceSnapshot");
+		const reports = calls.filter((call) => call.method === "GetPerformanceReport");
+		const plan = start?.input?.plan;
+		const request = plan?.scenario?.steps?.[0]?.request;
+		return plan?.version === "1" && request?.method === "POST" &&
+			request?.url.includes("path-secret-e2e") && request?.url.includes("query-secret-e2e") &&
+			request?.headers?.[0]?.value === "Bearer header-secret-e2e" && request?.body.includes("body-secret-e2e") &&
+			plan?.variables?.api_token === "variable-secret-e2e" && plan?.dataFeeder?.rows?.[0]?.account === "feeder-secret-e2e" &&
+			plan?.workload?.stages?.[0]?.model === "constant-vus" && plan?.transport?.connectionMode === "warm" &&
+			plan?.workload?.stages?.[0]?.iterations === 7 && plan?.workload?.stages?.[0]?.vus === 2 &&
+			plan?.workload?.stages?.[0]?.durationMs === undefined &&
+			plan?.thresholds?.length === 4 && snapshots.length >= 1 && reports.length === 1 &&
+			reports[0].input?.runId === "perf-e2e-1";
+	})()`, "full versioned performance plan and terminal report calls")
+}
+
+func (w *browserWorld) performanceLocalTelemetryVisible() error {
+	return w.performanceWait(`(() => {
+		const text = document.querySelector('.performance-engine-results')?.textContent || "";
+		return text.includes("3.0 /s") && text.includes("Wire requests") && text.includes("4") &&
+			text.includes("Generator and network phases") && text.includes("TTFB") &&
+			text.includes("Load generator health") && text.includes("Generator process, not target service") &&
+			text.includes("Stage breakdown") && text.includes("4.0 MiB") &&
+			document.querySelectorAll('.performance-engine-check.is-passed').length === 3;
+	})()`, "offered/achieved load, generator telemetry, stage breakdown, timing phases, and threshold results")
+}
+
+func (w *browserWorld) performanceThresholdFailureVisible() error {
+	return w.performanceWait(`(() => {
+		const failed = document.querySelector('.performance-engine-check.is-failed')?.closest('tr');
+		const notice = document.querySelector('.performance-engine-lab .tool-notice')?.textContent || "";
+		return document.querySelectorAll('.performance-engine-check.is-failed').length === 1 &&
+			failed?.textContent.includes("Unmatched request scope") &&
+			failed?.textContent.includes("threshold scope matched no requests") &&
+			notice.includes("1 threshold checks failed");
+	})()`, "threshold failure badge, backend reason, and completion notice")
+}
+
+func (w *browserWorld) performanceExportLocalReport() error {
+	if err := w.performanceWait(`document.querySelector('[data-performance-action="export-json"]:not(:disabled)') &&
+		document.querySelector('[data-performance-action="export-html"]:not(:disabled)')`, "enabled protected report exports"); err != nil {
+		return err
+	}
+	return w.run(chromedp.Evaluate(`(() => {
+		globalThis.__performanceLoadExports = [];
+		const create = URL.createObjectURL;
+		URL.createObjectURL = function(blob) {
+			blob.text().then((text) => globalThis.__performanceLoadExports.push({ type: blob.type, text }));
+			return create.call(URL, blob);
+		};
+		const click = HTMLAnchorElement.prototype.click;
+		HTMLAnchorElement.prototype.click = function() { if (!this.download) click.call(this); };
+		document.querySelector('[data-performance-action="export-json"]').click();
+		document.querySelector('[data-performance-action="export-html"]').click();
+	})()`, nil))
+}
+
+func (w *browserWorld) performanceExportedReportsAreRedacted() error {
+	if err := w.performanceWait(`(globalThis.__performanceLoadExports || []).length === 2`, "JSON and HTML report blobs"); err != nil {
+		return err
+	}
+	var outcome string
+	if err := w.run(chromedp.Evaluate(`(() => {
+		const exports = globalThis.__performanceLoadExports || [];
+		const json = exports.find((item) => item.type.startsWith("application/json"));
+		const html = exports.find((item) => item.type.startsWith("text/html"));
+		if (!json || !html) return "expected one JSON and one HTML export";
+		const report = JSON.parse(json.text);
+		const request = report.plan?.scenario?.steps?.[0]?.request;
+		const allOutput = json.text + html.text;
+		const secrets = [
+			"variable-secret-e2e", "private-region-e2e", "plan-tag-secret-e2e",
+			"feeder-secret-e2e", "path-secret-e2e", "query-secret-e2e",
+			"private-page-e2e", "fragment-secret-e2e", "header-secret-e2e",
+			"non-sensitive-header-e2e", "body-secret-e2e", "step-variable-secret-e2e",
+			"step-tag-secret-e2e"
+		];
+		const failures = [];
+		const leaked = secrets.filter((secret) => allOutput.includes(secret));
+		if (leaked.length) failures.push("leaked secrets: " + leaked.join(", "));
+		if (report.plan.variables?.api_token !== "[REDACTED]" || report.plan.variables?.region !== "[REDACTED]") failures.push("plan variables were not redacted");
+		if (report.plan.tags?.tenant !== "[REDACTED]") failures.push("plan tag was not redacted");
+		if (report.plan.dataFeeder?.rows?.[0]?.account !== "[REDACTED]") failures.push("feeder row was not redacted");
+		if (report.plan.scenario?.steps?.[0]?.variables?.step_token !== "[REDACTED]") failures.push("step variable was not redacted");
+		if (report.plan.scenario?.steps?.[0]?.tags?.tenant !== "[REDACTED]") failures.push("step tag was not redacted");
+		if (request?.body !== "[REDACTED]") failures.push("request body was not redacted");
+		if (request?.headers?.length !== 2 || !request.headers.every((header) => header.value === "[REDACTED]")) failures.push("request headers were not redacted");
+		if (!request?.url.includes("%5BSHA256:") || !request.url.includes("token=%5BREDACTED%5D") || !request.url.includes("page=%5BREDACTED%5D")) failures.push("URL path/query were not protected: " + request?.url);
+		if (!report.thresholds?.some((result) => !result.passed && result.error === "threshold scope matched no requests")) failures.push("JSON threshold error is missing");
+		if (!html.text.includes("Unmatched request scope") || !html.text.includes("threshold scope matched no requests")) failures.push("HTML threshold error is missing");
+		return failures.length ? failures.join("; ") : "ok";
+	})()`, &outcome)); err != nil {
+		return fmt.Errorf("inspect protected report exports: %w", err)
+	}
+	if outcome != "ok" {
+		return fmt.Errorf("protected report exports failed validation: %s", outcome)
+	}
+	return nil
 }
 
 func (w *browserWorld) performanceWait(expression, description string) error {
@@ -47,9 +198,39 @@ func (w *browserWorld) performanceClick(action string) error {
 	return w.run(chromedp.Click(`[data-diagnostics-action="`+action+`"]`, chromedp.ByQuery))
 }
 
+func (w *browserWorld) performanceOpenNetworkProbe() error {
+	if err := w.performanceWait(
+		`Boolean(document.querySelector('[data-performance-mode="network"]'))`,
+		"waiting for network probe mode tab",
+	); err != nil {
+		return err
+	}
+	if err := w.run(chromedp.Evaluate(
+		`document.querySelector('[data-performance-mode="network"]')?.click()`,
+		nil,
+	)); err != nil {
+		return err
+	}
+	if err := w.performanceWait(
+		`Boolean(document.querySelector('[data-performance-profile="quick"]'))`,
+		"waiting for cold network probe presets",
+	); err != nil {
+		var diag string
+		_ = w.run(chromedp.Evaluate(`JSON.stringify({
+			modeBtn: document.querySelector('[data-performance-mode="network"]')?.outerHTML ?? null,
+			probe: document.querySelector('[data-cold-network-probe]')?.innerHTML?.slice(0, 300) ?? null,
+			errors: globalThis.__VALIDEX_E2E_ERRORS__ ?? []
+		})`, &diag))
+		return fmt.Errorf("%w (diag=%s)", err, diag)
+	}
+	return nil
+}
+
 func (w *browserWorld) performanceSelectPresets() error {
+	if err := w.performanceOpenNetworkProbe(); err != nil {
+		return err
+	}
 	return w.run(
-		chromedp.WaitVisible(`[data-performance-profile="quick"]`, chromedp.ByQuery),
 		chromedp.Evaluate(`(() => {
 		globalThis.__performancePresetSnapshots = [];
 		for (const id of ["quick", "baseline", "load", "soak"]) {
@@ -81,6 +262,9 @@ func (w *browserWorld) performancePresetsAreConfigured() error {
 }
 
 func (w *browserWorld) performanceConfigureConcurrentRun() error {
+	if err := w.performanceOpenNetworkProbe(); err != nil {
+		return err
+	}
 	for _, field := range [][2]string{
 		{"performance-url", diagnosticsPerformanceURL}, {"performance-samples", "3"},
 		{"performance-option-concurrency", "2"}, {"performance-option-warmupSamples", "1"},
@@ -183,6 +367,9 @@ func (w *browserWorld) performanceFiltersPreserveAggregate() error {
 }
 
 func (w *browserWorld) performanceCompleteBaseline() error {
+	if err := w.performanceOpenNetworkProbe(); err != nil {
+		return err
+	}
 	for _, field := range [][2]string{
 		{"performance-url", diagnosticsPerformanceURL}, {"performance-samples", "2"},
 		{"performance-option-p95TargetMs", "25"}, {"performance-option-errorBudgetPercent", "0"},

@@ -117,6 +117,14 @@ func registerAuxiliaryActionSteps(
 		`^the recorded coverage call and result are rendered correctly$`,
 		world.auxiliaryRecordedCoverageIsCorrect,
 	)
+	context.Step(
+		`^I reset recorded endpoint coverage$`,
+		world.auxiliaryResetRecordedCoverage,
+	)
+	context.Step(
+		`^the session coverage reset call succeeds and clears the result$`,
+		world.auxiliaryCoverageResetIsCorrect,
+	)
 }
 
 func (w *browserWorld) auxiliaryPrepareActiveResponse(fixture string) error {
@@ -771,6 +779,64 @@ func (w *browserWorld) auxiliaryRecordedCoverageIsCorrect() error {
 		!strings.Contains(state.Text, "GET") ||
 		!strings.Contains(state.Text, "POST") {
 		return fmt.Errorf("recorded coverage state is incomplete: %+v", state)
+	}
+	return nil
+}
+
+func (w *browserWorld) auxiliaryResetRecordedCoverage() error {
+	var before int
+	if err := w.run(chromedp.Evaluate(
+		`globalThis.__VALIDEX_E2E__.calls.filter(
+			(call) => call.method === "ResetEndpointCoverage"
+		).length`,
+		&before,
+	)); err != nil {
+		return err
+	}
+	if err := w.run(chromedp.Click(
+		`[data-diagnostics-action="coverage-reset"]`,
+		chromedp.ByQuery,
+	)); err != nil {
+		return err
+	}
+	return requestWaitFor(
+		w,
+		fmt.Sprintf(`globalThis.__VALIDEX_E2E__.calls.filter(
+				(call) => call.method === "ResetEndpointCoverage"
+			).length > %d &&
+			!document.querySelector(".diagnostics-coverage-summary") &&
+			Boolean(document.querySelector(
+				'[data-diagnostics-slot="notice"] .tool-notice.success[role="status"]'
+			))`, before),
+		"recorded endpoint coverage reset",
+	)
+}
+
+func (w *browserWorld) auxiliaryCoverageResetIsCorrect() error {
+	var state struct {
+		Calls      int  `json:"calls"`
+		HasSummary bool `json:"hasSummary"`
+		HasEmpty   bool `json:"hasEmpty"`
+		Notice     bool `json:"notice"`
+	}
+	if err := w.run(chromedp.Evaluate(`(() => ({
+		calls: globalThis.__VALIDEX_E2E__.calls.filter(
+			(call) => call.method === "ResetEndpointCoverage"
+		).length,
+		hasSummary: Boolean(document.querySelector(
+			".diagnostics-coverage-summary"
+		)),
+		hasEmpty: Boolean(document.querySelector(
+			"#diagnostics-panel-coverage .tool-empty-result"
+		)),
+		notice: Boolean(document.querySelector(
+			'[data-diagnostics-slot="notice"] .tool-notice.success[role="status"]'
+		)),
+	}))()`, &state)); err != nil {
+		return err
+	}
+	if state.Calls != 1 || state.HasSummary || !state.HasEmpty || !state.Notice {
+		return fmt.Errorf("recorded coverage reset state is incomplete: %+v", state)
 	}
 	return nil
 }

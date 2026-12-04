@@ -133,6 +133,44 @@ func TestSendRequestPreservesExtensionMethodCase(t *testing.T) {
 	}
 }
 
+func TestSendRequestCanExplicitlySkipTLSCertificateVerification(t *testing.T) {
+	t.Parallel()
+	server := httptest.NewTLSServer(http.HandlerFunc(func(
+		response http.ResponseWriter,
+		_ *http.Request,
+	) {
+		response.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+
+	bridge := NewBridge()
+	defer Shutdown(bridge)(context.Background())
+	send := func(id string, insecureSkipVerify bool) SendResult {
+		return bridge.SendRequest(RequestInput{
+			ID: id, Method: http.MethodGet, URL: server.URL,
+			LiteralValues: true, TimeoutMS: 2_000,
+			InsecureSkipVerify: insecureSkipVerify,
+		})
+	}
+
+	verified := send("tls-verified", false)
+	if verified.Error == nil || verified.Error.Code != UserErrorNetwork {
+		t.Fatalf("verified request = %#v, want network error", verified)
+	}
+
+	insecure := send("tls-insecure", true)
+	if insecure.Error != nil || insecure.Response == nil ||
+		insecure.Response.StatusCode != http.StatusNoContent {
+		t.Fatalf("insecure request = %#v, want HTTP 204", insecure)
+	}
+
+	verifiedAgain := send("tls-verified-again", false)
+	if verifiedAgain.Error == nil ||
+		verifiedAgain.Error.Code != UserErrorNetwork {
+		t.Fatalf("verified retry = %#v, want network error", verifiedAgain)
+	}
+}
+
 func TestBootstrapLocalEnvironmentDoesNotSeedToken(t *testing.T) {
 	bootstrap := NewBridge().Bootstrap()
 	for _, environment := range bootstrap.Environments {
@@ -417,6 +455,148 @@ func TestSendRequestDoesNotAddOptionalHeaders(t *testing.T) {
 	}
 }
 
+func TestSendRequestDefaultsContentTypeForResolvedJSONBodies(t *testing.T) {
+	type observedRequest struct {
+		body         string
+		contentTypes []string
+	}
+	observed := make(chan observedRequest, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(
+		response http.ResponseWriter,
+		request *http.Request,
+	) {
+		body, err := io.ReadAll(request.Body)
+		if err != nil {
+			t.Errorf("read request body: %v", err)
+		}
+		observed <- observedRequest{
+			body:         string(body),
+			contentTypes: request.Header.Values("Content-Type"),
+		}
+		response.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+
+	bridge := NewBridge()
+	defer Shutdown(bridge)(context.Background())
+	tests := []struct {
+		name             string
+		input            RequestInput
+		wantBody         string
+		wantContentTypes []string
+	}{
+		{
+			name: "JSON object",
+			input: RequestInput{
+				Method: http.MethodPost,
+				Body:   `{"ready":true}`,
+			},
+			wantBody:         `{"ready":true}`,
+			wantContentTypes: []string{"application/json"},
+		},
+		{
+			name: "JSON scalar",
+			input: RequestInput{
+				Method: http.MethodPost,
+				Body:   "true",
+			},
+			wantBody:         "true",
+			wantContentTypes: []string{"application/json"},
+		},
+		{
+			name: "resolved JSON template",
+			input: RequestInput{
+				Method:    http.MethodPost,
+				Body:      `{"ready":{{state}}}`,
+				Variables: map[string]string{"state": "true"},
+			},
+			wantBody:         `{"ready":true}`,
+			wantContentTypes: []string{"application/json"},
+		},
+		{
+			name: "explicit mixed case Content-Type",
+			input: RequestInput{
+				Method: http.MethodPost,
+				Body:   `{"ready":true}`,
+				Headers: []KeyValue{{
+					Enabled: true,
+					Key:     "cOnTeNt-TyPe",
+					Value:   "application/problem+json",
+				}},
+			},
+			wantBody:         `{"ready":true}`,
+			wantContentTypes: []string{"application/problem+json"},
+		},
+		{
+			name: "disabled Content-Type suppresses default",
+			input: RequestInput{
+				Method: http.MethodPost,
+				Body:   `{"ready":true}`,
+				Headers: []KeyValue{{
+					Enabled: false,
+					Key:     " Content-Type ",
+					Value:   "application/json",
+				}},
+			},
+			wantBody: `{"ready":true}`,
+		},
+		{
+			name: "invalid JSON remains untyped",
+			input: RequestInput{
+				Method: http.MethodPost,
+				Body:   `{"ready":`,
+			},
+			wantBody: `{"ready":`,
+		},
+		{
+			name: "empty body remains untyped",
+			input: RequestInput{
+				Method: http.MethodPost,
+			},
+		},
+		{
+			name: "body-disallowed method remains untyped",
+			input: RequestInput{
+				Method: http.MethodHead,
+				Body:   `{"ready":true}`,
+			},
+		},
+	}
+
+	for index, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			input := test.input
+			input.ID = fmt.Sprintf("json-content-type-%d", index)
+			input.URL = server.URL
+			input.TimeoutMS = 2_000
+			result := bridge.SendRequest(input)
+			if result.Error != nil {
+				t.Fatalf("unexpected error: %#v", result.Error)
+			}
+			request := <-observed
+			if request.body != test.wantBody {
+				t.Fatalf("body = %q, want %q", request.body, test.wantBody)
+			}
+			if len(request.contentTypes) != len(test.wantContentTypes) {
+				t.Fatalf(
+					"Content-Type values = %#v, want %#v",
+					request.contentTypes,
+					test.wantContentTypes,
+				)
+			}
+			for valueIndex, value := range test.wantContentTypes {
+				if request.contentTypes[valueIndex] != value {
+					t.Fatalf(
+						"Content-Type values = %#v, want %#v",
+						request.contentTypes,
+						test.wantContentTypes,
+					)
+				}
+			}
+		})
+	}
+}
+
 func TestSendRequestStopsAtFirstRedirect(t *testing.T) {
 	t.Parallel()
 	var targetCalls atomic.Int32
@@ -490,6 +670,60 @@ func TestSendRequestPreservesExplicitEnabledHeaders(t *testing.T) {
 	}
 	if got := headers.Get("X-Disabled"); got != "" {
 		t.Errorf("disabled header was sent: %q", got)
+	}
+}
+
+func TestSendRequestSendsBasicAuthorizationOnPost(t *testing.T) {
+	type observedRequest struct {
+		method        string
+		authorization string
+		body          string
+	}
+	observed := make(chan observedRequest, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		body, err := io.ReadAll(request.Body)
+		if err != nil {
+			t.Errorf("read request body: %v", err)
+		}
+		observed <- observedRequest{
+			method:        request.Method,
+			authorization: request.Header.Get("Authorization"),
+			body:          string(body),
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+
+	wantAuthorization := "Basic " + base64.StdEncoding.EncodeToString(
+		[]byte("api-user:post-secret"),
+	)
+	result := NewBridge().SendRequest(RequestInput{
+		ID:     "post-basic-auth",
+		Method: http.MethodPost,
+		URL:    server.URL + "/protected",
+		Headers: []KeyValue{
+			{
+				Enabled: true,
+				Key:     "Authorization",
+				Value:   wantAuthorization,
+			},
+		},
+		Body:      `{"action":"create"}`,
+		TimeoutMS: 2_000,
+	})
+	if result.Error != nil {
+		t.Fatalf("unexpected error: %#v", result.Error)
+	}
+
+	request := <-observed
+	if request.method != http.MethodPost {
+		t.Errorf("method = %q, want POST", request.method)
+	}
+	if request.authorization != wantAuthorization {
+		t.Errorf("Authorization = %q, want %q", request.authorization, wantAuthorization)
+	}
+	if request.body != `{"action":"create"}` {
+		t.Errorf("body = %q", request.body)
 	}
 }
 

@@ -12,12 +12,14 @@ export type IconName =
   | "collection"
   | "copy"
   | "download"
+  | "edit"
   | "error"
   | "export"
   | "eye"
   | "eye-off"
   | "folder"
   | "folder-open"
+  | "globe"
   | "history"
   | "import"
   | "info"
@@ -38,6 +40,8 @@ export type IconName =
   | "search"
   | "settings"
   | "spinner"
+  | "split-horizontal"
+  | "split-vertical"
   | "stop"
   | "sun"
   | "terminal"
@@ -60,12 +64,14 @@ const paths: Record<IconName, string> = {
     '<path d="M4 5h6l2 2h8v12H4z"/><path d="M4 10h16"/>',
   copy: '<rect x="8" y="8" width="11" height="11" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/>',
   download: '<path d="M12 3v12M7 10l5 5 5-5M4 20h16"/>',
+  edit: '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/>',
   error: '<circle cx="12" cy="12" r="9"/><path d="M12 7v6M12 17h.01"/>',
   export: '<path d="M12 21V9M7 14l5-5 5 5M4 4h16"/>',
   eye: '<path d="M2 12s4-6 10-6 10 6 10 6-4 6-10 6S2 12 2 12Z"/><circle cx="12" cy="12" r="2.5"/>',
   "eye-off": '<path d="M3 3l18 18M10.5 6.2A9.8 9.8 0 0 1 12 6c6 0 10 6 10 6a17 17 0 0 1-2.2 2.8M6.2 6.2C3.5 8 2 12 2 12s4 6 10 6c1.7 0 3.2-.5 4.5-1.2"/>',
   folder: '<path d="M3 6h7l2 2h9v11H3z"/>',
   "folder-open": '<path d="M3 7h7l2 2h9l-2 10H4L2 10h18"/>',
+  globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>',
   history: '<path d="M4 4v6h6M5 9a8 8 0 1 1 1 8M12 8v5l3 2"/>',
   import: '<path d="M12 3v12M7 10l5 5 5-5M4 20h16"/>',
   info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7h.01"/>',
@@ -86,6 +92,8 @@ const paths: Record<IconName, string> = {
   search: '<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/>',
   settings: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9 7 7M17 17l2.1 2.1M19.1 4.9 17 7M7 17l-2.1 2.1"/>',
   spinner: '<path d="M21 12a9 9 0 0 1-9 9M3 12a9 9 0 0 1 9-9"/>',
+  "split-horizontal": '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16"/>',
+  "split-vertical": '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 12h18"/>',
   stop: '<rect x="6" y="6" width="12" height="12" rx="1"/>',
   sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M19.1 4.9l-1.4 1.4M6.3 17.7l-1.4 1.4"/>',
   terminal: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3M13 16h4"/>',
