@@ -1,0 +1,16 @@
+.DS_Store
+._*
+/.idea/
+node_modules/
+/build/bin/
+/build/dev/
+/build/Validex.icns
+/build/.validex-mac-icon.json
+/build/test-artifacts/
+/tests/e2e/artifacts/*
+!/tests/e2e/artifacts/.gitkeep
+coverage.out
+coverage.html
+junit.xml
+*.tsbuildinfo
+*.tmp

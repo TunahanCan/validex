@@ -1,0 +1,717 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Validex performance test plan",
+  "description": "Version 1 contract for a bounded, repeatable HTTP performance test. The engine additionally enforces a cross-array maximum of 100 total setup, scenario, and teardown steps.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "scenario", "workload"],
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "version": {
+      "const": "1"
+    },
+    "name": {
+      "type": "string",
+      "maxLength": 512
+    },
+    "seed": {
+      "type": "integer",
+      "minimum": -9007199254740991,
+      "maximum": 9007199254740991
+    },
+    "variables": {
+      "$ref": "#/$defs/variables"
+    },
+    "tags": {
+      "$ref": "#/$defs/tags"
+    },
+    "dataFeeder": {
+      "$ref": "#/$defs/dataFeeder"
+    },
+    "setup": {
+      "$ref": "#/$defs/steps"
+    },
+    "scenario": {
+      "$ref": "#/$defs/scenario"
+    },
+    "teardown": {
+      "$ref": "#/$defs/steps"
+    },
+    "workload": {
+      "$ref": "#/$defs/workload"
+    },
+    "transport": {
+      "$ref": "#/$defs/transport"
+    },
+    "correlation": {
+      "$ref": "#/$defs/correlation"
+    },
+    "shard": {
+      "$ref": "#/$defs/workerShard"
+    },
+    "thresholds": {
+      "type": "array",
+      "maxItems": 256,
+      "items": {
+        "$ref": "#/$defs/threshold"
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": { "required": ["shard"] },
+      "then": {
+        "properties": {
+          "setup": { "maxItems": 0 },
+          "teardown": { "maxItems": 0 }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "variables": {
+      "type": "object",
+      "maxProperties": 512,
+      "propertyNames": {
+        "$ref": "#/$defs/identifier"
+      },
+      "additionalProperties": {
+        "type": "string",
+        "maxLength": 1048576
+      }
+    },
+    "tags": {
+      "type": "object",
+      "maxProperties": 64,
+      "propertyNames": {
+        "$ref": "#/$defs/identifier"
+      },
+      "additionalProperties": {
+        "type": "string",
+        "maxLength": 1024
+      }
+    },
+    "identifier": {
+      "type": "string",
+      "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,127}$"
+    },
+    "dataFeeder": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["rows"],
+      "properties": {
+        "mode": {
+          "enum": ["sequential", "random"]
+        },
+        "rows": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 100000,
+          "items": {
+            "$ref": "#/$defs/variables"
+          }
+        }
+      }
+    },
+    "scenario": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["steps"],
+      "properties": {
+        "steps": {
+          "allOf": [
+            { "$ref": "#/$defs/steps" },
+            { "minItems": 1 }
+          ]
+        }
+      }
+    },
+    "steps": {
+      "type": "array",
+      "maxItems": 100,
+      "items": {
+        "$ref": "#/$defs/step"
+      }
+    },
+    "step": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "request"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 1024
+        },
+        "request": {
+          "$ref": "#/$defs/request"
+        },
+        "assertions": {
+          "type": "array",
+          "maxItems": 100,
+          "items": {
+            "$ref": "#/$defs/assertion"
+          }
+        },
+        "extractors": {
+          "type": "array",
+          "maxItems": 100,
+          "items": {
+            "$ref": "#/$defs/extractor"
+          }
+        },
+        "variables": {
+          "$ref": "#/$defs/variables"
+        },
+        "tags": {
+          "$ref": "#/$defs/tags"
+        },
+        "thinkTimeMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 86400000
+        }
+      }
+    },
+    "request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["method", "url"],
+      "properties": {
+        "method": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[A-Za-z0-9!#$%&'*+.^_`|~-]+$"
+        },
+        "url": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 65536
+        },
+        "headers": {
+          "type": "array",
+          "maxItems": 256,
+          "items": {
+            "$ref": "#/$defs/header"
+          }
+        },
+        "body": {
+          "type": "string"
+        },
+        "timeoutMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 86400000
+        },
+        "insecureSkipVerify": {
+          "type": "boolean",
+          "default": false
+        }
+      }
+    },
+    "header": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "value"],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^[A-Za-z0-9!#$%&'*+.^_`|~-]+$"
+        },
+        "value": {
+          "type": "string",
+          "maxLength": 65536,
+          "pattern": "^[^\\u0000-\\u0008\\u000A-\\u001F\\u007F]*$"
+        }
+      }
+    },
+    "assertion": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["target", "operator"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 1024
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 1024
+        },
+        "target": {
+          "enum": ["status", "header", "body", "json_path", "duration_ms"]
+        },
+        "path": {
+          "type": "string",
+          "maxLength": 1024
+        },
+        "operator": {
+          "enum": [
+            "equals",
+            "not_equals",
+            "contains",
+            "exists",
+            "not_exists",
+            "less_than",
+            "greater_than",
+            "matches"
+          ]
+        },
+        "expected": true
+      }
+    },
+    "extractor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "source"],
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/identifier"
+        },
+        "source": {
+          "enum": ["header", "cookie", "json_path", "regex"]
+        },
+        "path": {
+          "type": "string",
+          "maxLength": 4096
+        },
+        "pattern": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "group": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "default": {
+          "type": "string",
+          "maxLength": 65536
+        },
+        "required": {
+          "type": "boolean",
+          "default": false
+        },
+        "overwrite": {
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "source": { "enum": ["header", "cookie"] }
+            },
+            "required": ["source"]
+          },
+          "then": {
+            "required": ["path"],
+            "properties": {
+              "path": { "$ref": "#/$defs/httpHeaderName" }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "source": { "const": "json_path" }
+            },
+            "required": ["source"]
+          },
+          "then": {
+            "required": ["path"],
+            "properties": {
+              "path": { "minLength": 1, "maxLength": 4096 }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "source": { "const": "regex" }
+            },
+            "required": ["source"]
+          },
+          "then": {
+            "required": ["pattern"]
+          }
+        }
+      ]
+    },
+    "workload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["stages"],
+      "properties": {
+        "stages": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/stage"
+          }
+        }
+      }
+    },
+    "stage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["model"],
+      "properties": {
+        "name": {
+          "type": "string",
+          "maxLength": 1024
+        },
+        "model": {
+          "enum": [
+            "constant-vus",
+            "ramping-vus",
+            "constant-arrival-rate",
+            "ramping-arrival-rate"
+          ]
+        },
+        "durationMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 86400000
+        },
+        "iterations": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10000000
+        },
+        "vus": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000
+        },
+        "startVUs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000
+        },
+        "targetVUs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000
+        },
+        "maxVUs": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000
+        },
+        "ratePerSecond": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 100000
+        },
+        "startRatePerSecond": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100000
+        },
+        "targetRatePerSecond": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100000
+        }
+      },
+      "anyOf": [
+        {
+          "required": ["durationMs"],
+          "properties": { "durationMs": { "minimum": 1 } }
+        },
+        {
+          "required": ["iterations"],
+          "properties": { "iterations": { "minimum": 1 } }
+        }
+      ],
+      "allOf": [
+        {
+          "if": {
+            "properties": { "model": { "const": "constant-vus" } },
+            "required": ["model"]
+          },
+          "then": { "required": ["vus"] }
+        },
+        {
+          "if": {
+            "properties": { "model": { "const": "ramping-vus" } },
+            "required": ["model"]
+          },
+          "then": {
+            "required": ["durationMs"],
+            "properties": { "durationMs": { "minimum": 1 } },
+            "anyOf": [
+              {
+                "required": ["startVUs"],
+                "properties": { "startVUs": { "minimum": 1 } }
+              },
+              {
+                "required": ["targetVUs"],
+                "properties": { "targetVUs": { "minimum": 1 } }
+              }
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": { "model": { "const": "constant-arrival-rate" } },
+            "required": ["model"]
+          },
+          "then": { "required": ["ratePerSecond", "maxVUs"] }
+        },
+        {
+          "if": {
+            "properties": { "model": { "const": "ramping-arrival-rate" } },
+            "required": ["model"]
+          },
+          "then": {
+            "required": [
+              "durationMs",
+              "maxVUs"
+            ],
+            "properties": { "durationMs": { "minimum": 1 } },
+            "anyOf": [
+              {
+                "required": ["startRatePerSecond"],
+                "properties": { "startRatePerSecond": { "exclusiveMinimum": 0 } }
+              },
+              {
+                "required": ["targetRatePerSecond"],
+                "properties": { "targetRatePerSecond": { "exclusiveMinimum": 0 } }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "transport": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "connectionMode": {
+          "enum": ["warm", "cold"]
+        },
+        "cookieJarPerVu": { "type": "boolean" },
+        "followRedirects": { "type": "boolean" },
+        "disableCompression": { "type": "boolean" },
+        "forceHttp1": { "type": "boolean" },
+        "disableKeepAlives": { "type": "boolean" },
+        "suppressDefaultAgent": { "type": "boolean" },
+        "defaultTimeoutMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 86400000
+        },
+        "requestBodyLimitBytes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 16777216
+        },
+        "responseBodyLimitBytes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 16777216
+        },
+        "responseHeaderLimitBytes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4194304
+        },
+        "maxContentEncodings": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4
+        }
+      }
+    },
+    "httpHeaderName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^[A-Za-z0-9!#$%&'*+.^_`|~-]+$"
+    },
+    "correlation": {
+      "description": "Opt-in bounded headers generated by the engine. Header-name uniqueness and conflicts with request headers are checked by engine validation.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean", "default": false },
+        "runIdHeader": { "$ref": "#/$defs/httpHeaderName" },
+        "iterationHeader": { "$ref": "#/$defs/httpHeaderName" },
+        "vuHeader": { "$ref": "#/$defs/httpHeaderName" },
+        "stepIdHeader": { "$ref": "#/$defs/httpHeaderName" },
+        "workerHeader": { "$ref": "#/$defs/httpHeaderName" }
+      },
+      "allOf": [
+        {
+          "if": {
+            "anyOf": [
+              { "required": ["runIdHeader"] },
+              { "required": ["iterationHeader"] },
+              { "required": ["vuHeader"] },
+              { "required": ["stepIdHeader"] },
+              { "required": ["workerHeader"] }
+            ]
+          },
+          "then": {
+            "required": ["enabled"],
+            "properties": { "enabled": { "const": true } }
+          }
+        }
+      ]
+    },
+    "workerShard": {
+      "description": "Deterministic execution metadata produced by the engine's sharding helper. Index/count consistency and executionFingerprint are revalidated by the engine.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["groupId", "index", "count", "sourceFingerprint", "executionFingerprint", "stageIterationOffsets", "stageVuProfiles"],
+      "properties": {
+        "groupId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[A-Za-z0-9._:-]+$"
+        },
+        "index": { "type": "integer", "minimum": 0, "maximum": 255 },
+        "count": { "type": "integer", "minimum": 1, "maximum": 256 },
+        "sourceFingerprint": { "$ref": "#/$defs/fingerprint" },
+        "executionFingerprint": { "$ref": "#/$defs/fingerprint" },
+        "stageIterationOffsets": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 64,
+          "items": { "type": "integer", "minimum": 0, "maximum": 9007199244740991 }
+        },
+        "stageVuProfiles": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 64,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["startVUs", "targetVUs"],
+            "properties": {
+              "startVUs": { "type": "integer", "minimum": 0, "maximum": 1000 },
+              "targetVUs": { "type": "integer", "minimum": 0, "maximum": 1000 }
+            }
+          }
+        }
+      }
+    },
+    "fingerprint": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "threshold": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["metric", "operator", "value"],
+      "properties": {
+        "name": {
+          "type": "string",
+          "maxLength": 1024
+        },
+        "metric": {
+          "enum": [
+            "latency_p50_ms",
+            "latency_p90_ms",
+            "latency_p95_ms",
+            "latency_p99_ms",
+            "latency_mean_ms",
+            "latency_max_ms",
+            "error_rate",
+            "success_rate",
+            "check_failure_rate",
+            "throughput_per_sec",
+            "dropped_iterations"
+          ]
+        },
+        "operator": {
+          "enum": ["lt", "lte", "gt", "gte", "eq"]
+        },
+        "value": {
+          "type": "number",
+          "minimum": 0
+        },
+        "scope": {
+          "$ref": "#/$defs/thresholdScope"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "metric": {
+                "enum": ["error_rate", "success_rate", "check_failure_rate"]
+              }
+            },
+            "required": ["metric"]
+          },
+          "then": {
+            "properties": {
+              "value": { "maximum": 1 }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "metric": {
+                "enum": ["throughput_per_sec", "dropped_iterations"]
+              }
+            },
+            "required": ["metric"]
+          },
+          "then": {
+            "properties": {
+              "scope": { "maxProperties": 0 }
+            }
+          }
+        }
+      ]
+    },
+    "thresholdScope": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "stepId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "stageIndex": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 63
+        },
+        "tagKey": {
+          "$ref": "#/$defs/identifier"
+        },
+        "tagValue": {
+          "type": "string",
+          "maxLength": 1024
+        }
+      },
+      "dependentRequired": {
+        "tagKey": ["tagValue"],
+        "tagValue": ["tagKey"]
+      },
+      "allOf": [
+        { "not": { "required": ["stepId", "stageIndex"] } },
+        { "not": { "required": ["stepId", "tagKey"] } },
+        { "not": { "required": ["stageIndex", "tagKey"] } }
+      ]
+    }
+  }
+}

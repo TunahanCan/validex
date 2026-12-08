@@ -1,0 +1,4 @@
+{
+  "extends": "./tsconfig.typescript-only.json",
+  "include": ["src/**/*.ts"]
+}

@@ -1,0 +1,12 @@
+/* Validex modular stylesheet entrypoint — bundled in strict cascade order by Go esbuild. */
+@import "./styles/01-base-tokens-and-shell.css";
+@import "./styles/02-mock-and-json-lab.css";
+@import "./styles/03-performance-engine.css";
+@import "./styles/04-workbench-and-body-editor.css";
+@import "./styles/05-performance-controls-and-url-probe.css";
+@import "./styles/06-native-requests-workspace.css";
+@import "./styles/07-quiet-workbench-theme.css";
+@import "./styles/08-compact-polish-and-responsive.css";
+@import "./styles/09-backend-lab.css";
+@import "./styles/10-performance-v2-and-layout-guards.css";
+@import "./styles/11-environments-history-and-layout-toggle.css";

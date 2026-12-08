@@ -1,0 +1,109 @@
+{
+  "$schema": "../schemas/performance-plan.schema.json",
+  "version": "1",
+  "name": "catalog smoke and load",
+  "seed": 20260923,
+  "variables": {
+    "baseUrl": "https://api.example.test",
+    "apiToken": "replace-at-runtime"
+  },
+  "tags": {
+    "suite": "catalog",
+    "environment": "staging"
+  },
+  "dataFeeder": {
+    "mode": "sequential",
+    "rows": [
+      { "productId": "1001" },
+      { "productId": "1002" }
+    ]
+  },
+  "scenario": {
+    "steps": [
+      {
+        "id": "get-product",
+        "name": "Get one product",
+        "request": {
+          "method": "GET",
+          "url": "{{baseUrl}}/products/{{productId}}",
+          "headers": [
+            { "name": "Accept", "value": "application/json" },
+            { "name": "Authorization", "value": "Bearer {{apiToken}}" }
+          ],
+          "timeoutMs": 5000
+        },
+        "assertions": [
+          {
+            "name": "returns OK",
+            "target": "status",
+            "operator": "equals",
+            "expected": 200
+          },
+          {
+            "name": "response stays fast",
+            "target": "duration_ms",
+            "operator": "less_than",
+            "expected": 1000
+          }
+        ],
+        "extractors": [
+          {
+            "name": "requestId",
+            "source": "header",
+            "path": "X-Request-Id",
+            "required": false
+          }
+        ],
+        "tags": {
+          "operation": "read-product"
+        },
+        "thinkTimeMs": 100
+      }
+    ]
+  },
+  "workload": {
+    "stages": [
+      {
+        "name": "warm-up",
+        "model": "ramping-vus",
+        "durationMs": 10000,
+        "startVUs": 1,
+        "targetVUs": 10
+      },
+      {
+        "name": "steady load",
+        "model": "constant-arrival-rate",
+        "durationMs": 30000,
+        "ratePerSecond": 25,
+        "maxVUs": 50
+      }
+    ]
+  },
+  "transport": {
+    "connectionMode": "warm",
+    "cookieJarPerVu": true,
+    "followRedirects": true,
+    "defaultTimeoutMs": 5000,
+    "responseBodyLimitBytes": 524288
+  },
+  "correlation": {
+    "enabled": true
+  },
+  "thresholds": [
+    {
+      "name": "p95 latency",
+      "metric": "latency_p95_ms",
+      "operator": "lt",
+      "value": 500
+    },
+    {
+      "name": "error budget",
+      "metric": "error_rate",
+      "operator": "lte",
+      "value": 0.01,
+      "scope": {
+        "stepId": "get-product"
+      }
+    }
+  ]
+}

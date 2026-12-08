@@ -1,0 +1,366 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Validex performance test report",
+  "description": "Version 1 terminal report, including load-window, wire, connection, scheduling, phase timing, and lifecycle metrics.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "runId",
+    "status",
+    "fingerprint",
+    "startedAt",
+    "finishedAt",
+    "elapsedMs",
+    "metrics",
+    "generator",
+    "plan",
+    "durationMs"
+  ],
+  "properties": {
+    "$schema": { "type": "string" },
+    "runId": { "type": "string", "minLength": 1, "maxLength": 256 },
+    "status": { "enum": ["completed", "canceled", "failed"] },
+    "name": { "type": "string", "maxLength": 512 },
+    "fingerprint": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "executionFingerprint": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "startedAt": { "type": "string", "format": "date-time" },
+    "finishedAt": { "type": "string", "format": "date-time" },
+    "elapsedMs": { "type": "integer", "minimum": 0 },
+    "stage": { "$ref": "#/$defs/stageProgress" },
+    "metrics": { "$ref": "#/$defs/metrics" },
+    "buckets": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/timeBucket" }
+    },
+    "samples": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/sample" }
+    },
+    "samplesTruncated": { "type": "boolean" },
+    "detailsTruncated": { "type": "boolean" },
+    "truncatedDetails": {
+      "type": "array",
+      "items": { "type": "string" },
+      "uniqueItems": true
+    },
+    "thresholds": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/thresholdResult" }
+    },
+    "generator": { "$ref": "#/$defs/generatorTelemetry" },
+    "error": { "type": "string" },
+    "plan": { "$ref": "performance-plan.schema.json" },
+    "durationMs": { "type": "integer", "minimum": 0 },
+    "baseline": { "$ref": "#/$defs/baselineComparison" }
+  },
+  "$defs": {
+    "histogramBucket": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["upperBoundMs", "count"],
+      "properties": {
+        "upperBoundMs": { "type": "number", "minimum": 0 },
+        "count": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "latencyStats": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["count", "minMs", "maxMs", "meanMs", "p50Ms", "p90Ms", "p95Ms", "p99Ms"],
+      "properties": {
+        "count": { "type": "integer", "minimum": 0 },
+        "minMs": { "type": "number", "minimum": 0 },
+        "maxMs": { "type": "number", "minimum": 0 },
+        "meanMs": { "type": "number", "minimum": 0 },
+        "p50Ms": { "type": "number", "minimum": 0 },
+        "p90Ms": { "type": "number", "minimum": 0 },
+        "p95Ms": { "type": "number", "minimum": 0 },
+        "p99Ms": { "type": "number", "minimum": 0 },
+        "buckets": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/histogramBucket" }
+        }
+      }
+    },
+    "latencySet": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["all", "success", "failure"],
+      "properties": {
+        "all": { "$ref": "#/$defs/latencyStats" },
+        "success": { "$ref": "#/$defs/latencyStats" },
+        "failure": { "$ref": "#/$defs/latencyStats" }
+      }
+    },
+    "metricGroup": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "requests",
+        "wireRequests",
+        "reusedConnections",
+        "successful",
+        "failed",
+        "checks",
+        "failedChecks",
+        "bytesSent",
+        "bytesReceived",
+        "latency"
+      ],
+      "properties": {
+        "requests": { "type": "integer", "minimum": 0 },
+        "wireRequests": { "type": "integer", "minimum": 0 },
+        "reusedConnections": { "type": "integer", "minimum": 0 },
+        "successful": { "type": "integer", "minimum": 0 },
+        "failed": { "type": "integer", "minimum": 0 },
+        "checks": { "type": "integer", "minimum": 0 },
+        "failedChecks": { "type": "integer", "minimum": 0 },
+        "bytesSent": { "type": "integer", "minimum": 0 },
+        "bytesReceived": { "type": "integer", "minimum": 0 },
+        "latency": { "$ref": "#/$defs/latencySet" }
+      }
+    },
+    "requestTiming": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "dnsMs": { "type": "number", "minimum": 0 },
+        "connectMs": { "type": "number", "minimum": 0 },
+        "tlsMs": { "type": "number", "minimum": 0 },
+        "writeMs": { "type": "number", "minimum": 0 },
+        "ttfbMs": { "type": "number", "minimum": 0 },
+        "downloadMs": { "type": "number", "minimum": 0 }
+      }
+    },
+    "requestTimingStats": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["dns", "connect", "tls", "write", "ttfb", "download"],
+      "properties": {
+        "dns": { "$ref": "#/$defs/latencyStats" },
+        "connect": { "$ref": "#/$defs/latencyStats" },
+        "tls": { "$ref": "#/$defs/latencyStats" },
+        "write": { "$ref": "#/$defs/latencyStats" },
+        "ttfb": { "$ref": "#/$defs/latencyStats" },
+        "download": { "$ref": "#/$defs/latencyStats" }
+      }
+    },
+    "lifecycleMetrics": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["setup", "teardown"],
+      "properties": {
+        "setup": { "$ref": "#/$defs/metricGroup" },
+        "teardown": { "$ref": "#/$defs/metricGroup" }
+      }
+    },
+    "metricGroupMap": {
+      "type": "object",
+      "additionalProperties": { "$ref": "#/$defs/metricGroup" }
+    },
+    "metrics": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "offeredIterations",
+        "startedIterations",
+        "completedIterations",
+        "droppedIterations",
+        "successfulIterations",
+        "failedIterations",
+        "loadDurationMs",
+        "offerDurationMs",
+        "offeredRate",
+        "achievedRate",
+        "requestRate",
+        "maxActiveVUs",
+        "maxInFlightRequests",
+        "schedulingDelay",
+        "timings",
+        "lifecycle",
+        "requests"
+      ],
+      "properties": {
+        "offeredIterations": { "type": "integer", "minimum": 0 },
+        "startedIterations": { "type": "integer", "minimum": 0 },
+        "completedIterations": { "type": "integer", "minimum": 0 },
+        "droppedIterations": { "type": "integer", "minimum": 0 },
+        "successfulIterations": { "type": "integer", "minimum": 0 },
+        "failedIterations": { "type": "integer", "minimum": 0 },
+        "loadDurationMs": { "type": "integer", "minimum": 0 },
+        "offerDurationMs": { "type": "integer", "minimum": 0 },
+        "offeredRate": { "type": "number", "minimum": 0 },
+        "achievedRate": { "type": "number", "minimum": 0 },
+        "requestRate": { "type": "number", "minimum": 0 },
+        "maxActiveVUs": { "type": "integer", "minimum": 0 },
+        "maxInFlightRequests": { "type": "integer", "minimum": 0 },
+        "schedulingDelay": { "$ref": "#/$defs/latencyStats" },
+        "timings": { "$ref": "#/$defs/requestTimingStats" },
+        "lifecycle": { "$ref": "#/$defs/lifecycleMetrics" },
+        "requests": { "$ref": "#/$defs/metricGroup" },
+        "byStatus": { "$ref": "#/$defs/metricGroupMap" },
+        "byError": { "$ref": "#/$defs/metricGroupMap" },
+        "byStep": { "$ref": "#/$defs/metricGroupMap" },
+        "byStage": { "$ref": "#/$defs/metricGroupMap" },
+        "byTag": { "$ref": "#/$defs/metricGroupMap" }
+      }
+    },
+    "timeBucket": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "startUnixMs",
+        "widthMs",
+        "offeredIterations",
+        "startedIterations",
+        "completedIterations",
+        "droppedIterations",
+        "successfulIterations",
+        "failedIterations",
+        "requests"
+      ],
+      "properties": {
+        "startUnixMs": { "type": "integer" },
+        "widthMs": { "type": "integer", "minimum": 1 },
+        "offeredIterations": { "type": "integer", "minimum": 0 },
+        "startedIterations": { "type": "integer", "minimum": 0 },
+        "completedIterations": { "type": "integer", "minimum": 0 },
+        "droppedIterations": { "type": "integer", "minimum": 0 },
+        "successfulIterations": { "type": "integer", "minimum": 0 },
+        "failedIterations": { "type": "integer", "minimum": 0 },
+        "requests": { "$ref": "#/$defs/metricGroup" }
+      }
+    },
+    "sample": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "iteration",
+        "vu",
+        "stageIndex",
+        "stepId",
+        "startedUnixMs",
+        "durationMs",
+        "wireRequests",
+        "timing",
+        "success"
+      ],
+      "properties": {
+        "iteration": { "type": "integer", "minimum": 0 },
+        "vu": { "type": "integer", "minimum": 0 },
+        "stageIndex": { "type": "integer" },
+        "stageName": { "type": "string" },
+        "stepId": { "type": "string", "minLength": 1 },
+        "stepName": { "type": "string" },
+        "startedUnixMs": { "type": "integer" },
+        "durationMs": { "type": "number", "minimum": 0 },
+        "schedulingDelayMs": { "type": "number", "minimum": 0 },
+        "wireRequests": { "type": "integer", "minimum": 0 },
+        "reusedConnections": { "type": "integer", "minimum": 0 },
+        "timing": { "$ref": "#/$defs/requestTiming" },
+        "statusCode": { "type": "integer", "minimum": 0, "maximum": 999 },
+        "success": { "type": "boolean" },
+        "errorCode": { "type": "string" },
+        "error": { "type": "string" },
+        "assertions": {
+          "type": "array",
+          "maxItems": 8,
+          "items": { "$ref": "#/$defs/assertionResult" }
+        },
+        "tags": { "type": "object", "additionalProperties": { "type": "string" } },
+        "detailsTruncated": { "type": "boolean" },
+        "workerIndex": { "type": "integer", "minimum": 0, "maximum": 255 }
+      }
+    },
+    "assertionResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["assertion", "passed", "exists"],
+      "properties": {
+        "assertion": { "$ref": "performance-plan.schema.json#/$defs/assertion" },
+        "passed": { "type": "boolean" },
+        "exists": { "type": "boolean" },
+        "actual": true,
+        "message": { "type": "string" },
+        "error": { "type": "string" }
+      }
+    },
+    "generatorTelemetry": {
+      "description": "A point-in-time observation of the load-generator process, not target-system telemetry.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "scope",
+        "capturedUnixMs",
+        "goroutines",
+        "heapAllocBytes",
+        "heapInUseBytes",
+        "sysBytes",
+        "numGc"
+      ],
+      "properties": {
+        "scope": { "type": "string", "minLength": 1 },
+        "capturedUnixMs": { "type": "integer" },
+        "workerCount": { "type": "integer", "minimum": 1, "maximum": 256 },
+        "goroutines": { "type": "integer", "minimum": 0 },
+        "heapAllocBytes": { "type": "integer", "minimum": 0 },
+        "heapInUseBytes": { "type": "integer", "minimum": 0 },
+        "sysBytes": { "type": "integer", "minimum": 0 },
+        "numGc": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "stageProgress": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["index", "model", "startedAt", "elapsedMs", "offered", "completed", "dropped"],
+      "properties": {
+        "index": { "type": "integer", "minimum": 0 },
+        "name": { "type": "string" },
+        "model": {
+          "enum": ["constant-vus", "ramping-vus", "constant-arrival-rate", "ramping-arrival-rate"]
+        },
+        "startedAt": { "type": "string", "format": "date-time" },
+        "elapsedMs": { "type": "integer", "minimum": 0 },
+        "offered": { "type": "integer", "minimum": 0 },
+        "completed": { "type": "integer", "minimum": 0 },
+        "dropped": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "thresholdResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["threshold", "actual", "passed"],
+      "properties": {
+        "threshold": { "$ref": "performance-plan.schema.json#/$defs/threshold" },
+        "actual": { "type": "number" },
+        "passed": { "type": "boolean" },
+        "error": { "type": "string" }
+      }
+    },
+    "metricDelta": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["baseline", "current", "absolute"],
+      "properties": {
+        "baseline": { "type": "number" },
+        "current": { "type": "number" },
+        "absolute": { "type": "number" },
+        "percent": { "type": "number" }
+      }
+    },
+    "baselineComparison": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["fingerprint", "latencyP95Ms", "achievedRate", "errorRate"],
+      "properties": {
+        "fingerprint": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        "executionFingerprint": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        "baselineRunId": { "type": "string" },
+        "currentRunId": { "type": "string" },
+        "latencyP95Ms": { "$ref": "#/$defs/metricDelta" },
+        "achievedRate": { "$ref": "#/$defs/metricDelta" },
+        "errorRate": { "$ref": "#/$defs/metricDelta" }
+      }
+    }
+  }
+}
